@@ -21,7 +21,17 @@ jobs:
             echo "::error::Configure o secret DATABASE_URL no repositório."
             exit 1
           fi
-          psql --dbname="$DATABASE_URL" -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1;' 2>/dev/null || {
-            echo "::error::Falha na consulta ao Supabase. Confira a conexão e o estado do projeto."
+          psql --dbname="$DATABASE_URL" -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1;' 2>"$RUNNER_TEMP/psql.err" || {
+            case "$(cat "$RUNNER_TEMP/psql.err")" in
+              *"password authentication failed"*) reason="Senha recusada pelo banco." ;;
+              *"Network is unreachable"*) reason="Rede inacessível. Use a URL IPv4 do Session pooler." ;;
+              *"translate host name"*) reason="O endereço do banco não foi resolvido pelo DNS." ;;
+              *"invalid"*|*"missing ="*) reason="Formato inválido da URL PostgreSQL." ;;
+              *"Tenant or user not found"*) reason="Projeto ou usuário incorreto no pooler." ;;
+              *"No such file or directory"*) reason="Conexão local inesperada. Confira se o secret contém uma URI PostgreSQL completa." ;;
+              *"timeout"*) reason="Tempo de conexão esgotado." ;;
+              *) reason="Falha de conexão sem classificação." ;;
+            esac
+            echo "::error::$reason"
             exit 1
           }
