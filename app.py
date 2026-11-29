@@ -6,6 +6,7 @@ from psycopg2.pool import ThreadedConnectionPool
 import datetime
 import calendar
 import hashlib
+import hmac
 import os
 import io
 import json
@@ -201,6 +202,18 @@ def _add_constraint_if_missing(table, name, definition):
 
 @st.cache_resource(show_spinner=False)
 def init_db():
+    execute_query("""
+      CREATE SCHEMA IF NOT EXISTS help_private;
+      CREATE TABLE IF NOT EXISTS help_private.accounts (
+        login text PRIMARY KEY,
+        role text NOT NULL CHECK (role IN ('medico','secretaria','coordenadora','master')),
+        verifier text NOT NULL,
+        active boolean NOT NULL DEFAULT true
+      );
+      ALTER TABLE help_private.accounts ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE help_private.accounts ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0;
+      ALTER TABLE help_private.accounts ADD COLUMN IF NOT EXISTS blocked_until timestamptz;
+    """)
     execute_query("""
         CREATE TABLE IF NOT EXISTS doctors (
             id BIGSERIAL UNIQUE,
@@ -477,6 +490,8 @@ def generate_ics(df_personal, doctor_name, shift_types_df):
 # INTERAÇÕES RÁPIDAS DA ESCALA
 # =================================================================
 def claim_shift_atomic(shift_date, shift_time, doctor_id, doctor_name):
+    if not can_edit_scale:
+        raise PermissionError('Perfil sem permissão para alterar a escala.')
     def _claim(conn):
         with conn.cursor() as cur:
             cur.execute("""
@@ -500,6 +515,8 @@ def claim_shift_atomic(shift_date, shift_time, doctor_id, doctor_name):
 
 
 def replace_occupied_shift_atomic(shift_date, shift_time, expected_owner_id, expected_owner_name, doctor_id, doctor_name, require_active=False):
+    if not can_edit_scale:
+        raise PermissionError('Perfil sem permissão para alterar a escala.')
     def _replace(conn):
         with conn.cursor() as cur:
             if require_active:
@@ -537,6 +554,8 @@ def replace_occupied_shift_atomic(shift_date, shift_time, expected_owner_id, exp
 
 
 def swap_with_my_shift_atomic(target_date, target_time, target_owner_id, my_date, my_time, my_doctor_id):
+    if not can_edit_scale:
+        raise PermissionError('Perfil sem permissão para alterar a escala.')
     def _swap(conn):
         with conn.cursor() as cur:
             cur.execute("""
@@ -583,6 +602,8 @@ def create_full_backup_zip():
 
 
 def restore_backup_zip(uploaded):
+    if not master:
+        raise PermissionError('Perfil sem permissão para alterar a escala.')
     """Valida o ZIP inteiro antes de substituir qualquer dado."""
     with zipfile.ZipFile(io.BytesIO(uploaded.getvalue()), 'r') as zf:
         missing = set(BACKUP_TABLES) - set(zf.namelist())
@@ -660,6 +681,8 @@ def restore_backup_zip(uploaded):
 
 
 def restore_legacy_schedule_csv(uploaded):
+    if not master:
+        raise PermissionError('Perfil sem permissão para alterar a escala.')
     """Compatibilidade com o antigo backup CSV contendo apenas a escala."""
     uploaded.seek(0)
     df = pd.read_csv(uploaded)
@@ -864,89 +887,81 @@ def aplicar_estilo_visual():
 aplicar_estilo_visual()
 
 # =================================================================
-# LOGIN — MANTIDO COMO ANTES
+# LOGIN E PERFIS
 # =================================================================
-if 'auth' not in st.session_state:
-    st.session_state['auth'] = False
-if not st.session_state['auth']:
-    c = st.columns([1,1.2,1])[1]
-    with c:
-        st.markdown("<div style='text-align:center;margin-top:8vh'><h2>Hospital HELP</h2><p style='color:#7B8AA3'>Gestão de Escala — Radiologia</p></div>", unsafe_allow_html=True)
-        pw = st.text_input("Senha de Acesso", type='password', label_visibility='collapsed', placeholder='Senha de acesso')
-        if st.button("Entrar", use_container_width=True, type='primary'):
-            if hashlib.sha256(str.encode(pw)).hexdigest() == "03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4":
-                st.session_state['auth'] = True; st.rerun()
-            st.error("Senha incorreta.")
+ROLES = {'medico': 'Médico', 'secretaria': 'Secretária', 'coordenadora': 'Coordenadora', 'master': 'Master'}
+SCALE = '📅 Escala'
+SWAPS = '🔄 Trocas'
+TRACKER = '⏱️ Tracker de exames'
+ACCESS = '🔐 Gestão de acessos'
+ADMIN_PAGES = ['🔁 Padrão Rotativo', '👥 Equipe', '💰 Fechamento RH', '⚙️ Turnos e Valores', '💾 Backup']
+
+
+def password_digest(password, salt):
+    return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 600000).hex()
+
+
+def account(login):
+    rows = fetch_data('SELECT role, verifier FROM help_private.accounts WHERE login=%s AND active', (login,))
+    return None if rows.empty else rows.iloc[0]
+
+
+def authenticate(login, password):
+    def check(conn):
+        with conn.cursor() as cur:
+            cur.execute("""SELECT verifier FROM help_private.accounts WHERE login=%s AND active
+                           AND (blocked_until IS NULL OR blocked_until <= now()) FOR UPDATE""", (login,))
+            row = cur.fetchone()
+            if row is None:
+                return None
+            salt, expected = row[0].split(':')
+            if hmac.compare_digest(password_digest(password, salt), expected):
+                cur.execute('UPDATE help_private.accounts SET failures=0, blocked_until=NULL WHERE login=%s', (login,))
+                return row[0]
+            cur.execute("""UPDATE help_private.accounts SET
+                        blocked_until=CASE WHEN failures>=4 THEN now()+interval '5 minutes' END,
+                        failures=CASE WHEN failures>=4 THEN 0 ELSE failures+1 END WHERE login=%s""", (login,))
+            return None
+    return _with_connection(check, transactional=True)
+
+
+def logout():
+    st.session_state.clear()
+
+
+login = st.session_state.get('signed_in_as')
+record = account(login) if login else None
+if record is None or record.verifier != st.session_state.get('credential_version'):
+    if login:
+        logout()
+    with st.columns([1,1.2,1])[1]:
+        st.header('Hospital HELP')
+        with st.form('login', clear_on_submit=True):
+            username = st.text_input('Usuário', value='medico')
+            password = st.text_input('Senha', type='password')
+            if st.form_submit_button('Entrar', type='primary'):
+                username = username.strip().lower()
+                verified = authenticate(username, password)
+                if verified:
+                    st.session_state['signed_in_as'] = username
+                    st.session_state['credential_version'] = verified
+                    st.rerun()
+                st.error('Acesso recusado. Após cinco tentativas incorretas, aguarde cinco minutos.')
     st.stop()
 
-# =================================================================
-# ADMINISTRAÇÃO / RH — ACESSO SEPARADO
-# =================================================================
-ADMIN_PAGES = {'⏱️ Tracker de exames', '🔁 Padrão Rotativo', '👥 Equipe', '💰 Fechamento RH', '⚙️ Turnos e Valores', '💾 Backup'}
+role = record.role
+master = role == 'master'
+can_edit_scale = role in ('medico', 'master')
+allowed_pages = [SCALE]
+if can_edit_scale:
+    allowed_pages.append(SWAPS)
+if role in ('secretaria', 'coordenadora', 'master'):
+    allowed_pages.append(TRACKER)
+if role in ('coordenadora', 'master'):
+    allowed_pages.extend(ADMIN_PAGES)
+if master:
+    allowed_pages.append(ACCESS)
 
-
-def _secret_value(name):
-    try:
-        return st.secrets[name]
-    except Exception:
-        return os.environ.get(name)
-
-
-def _admin_password_ok(password):
-    """Valida senha administrativa sem manter a senha em texto no código.
-
-    Preferência: ADMIN_PASSWORD_HASH com SHA-256.
-    Compatibilidade simples: ADMIN_PASSWORD em Secrets/Environment.
-    """
-    supplied = str(password or '')
-    expected_hash = _secret_value('ADMIN_PASSWORD_HASH')
-    if expected_hash:
-        return hashlib.sha256(supplied.encode('utf-8')).hexdigest() == str(expected_hash).strip().lower()
-    expected_plain = _secret_value('ADMIN_PASSWORD')
-    if expected_plain is not None:
-        return supplied == str(expected_plain)
-    return False
-
-
-def _unlock_admin():
-    password = st.session_state.get('admin_password_input', '')
-    if _admin_password_ok(password):
-        st.session_state['admin_auth'] = True
-        st.session_state['admin_login_error'] = False
-    else:
-        st.session_state['admin_auth'] = False
-        st.session_state['admin_login_error'] = True
-    # Callback pode limpar o valor antes do novo rerun sem manter a senha na sessão.
-    st.session_state['admin_password_input'] = ''
-
-
-def _unlock_admin_inline(input_key, error_key):
-    """Mesma autenticação administrativa usada em controles sensíveis da tela principal."""
-    password = st.session_state.get(input_key, '')
-    if _admin_password_ok(password):
-        st.session_state['admin_auth'] = True
-        st.session_state[error_key] = False
-    else:
-        st.session_state['admin_auth'] = False
-        st.session_state[error_key] = True
-    st.session_state[input_key] = ''
-
-
-def _lock_admin():
-    st.session_state['admin_auth'] = False
-    st.session_state['admin_login_error'] = False
-    st.session_state['scale_edit_mode'] = False
-    st.session_state['show_pattern_preview'] = False
-    st.session_state.pop('rh_pdf', None)
-    st.session_state.pop('rh_pdf_key', None)
-    st.session_state.pop('backup', None)
-    st.session_state.pop('pre_restore_backup', None)
-    if st.session_state.get('page') in ADMIN_PAGES:
-        st.session_state['page'] = '📅 Escala'
-
-
-# =================================================================
-# ESTADO / NAVEGAÇÃO
 # =================================================================
 try:
     df_docs = fetch_doctors()
@@ -974,7 +989,7 @@ st.session_state.setdefault('period_year', hoje.year)
 st.session_state.setdefault('page', '📅 Escala')
 st.session_state.setdefault('scale_edit_mode', False)
 st.session_state.setdefault('show_pattern_preview', False)
-st.session_state.setdefault('admin_auth', False)
+
 
 
 def _set_page(label): st.session_state['page'] = label
@@ -1021,34 +1036,12 @@ with st.sidebar:
     st.markdown("<div class='sidebar-brand'><div class='badge'>HH</div><div><div class='nome'>Hospital HELP</div><div class='depto'>Radiologia</div></div></div>",unsafe_allow_html=True)
     st.divider()
 
-st.sidebar.markdown("<div class='nav-eyebrow'>Dia a dia</div>",unsafe_allow_html=True)
-nav_button('📅 Escala','nav_escala'); nav_button('🔄 Trocas','nav_trocas')
-
-# Planejamento estrutural e áreas sensíveis só existem após autenticação administrativa.
-if st.session_state.get('admin_auth'):
-    st.sidebar.markdown("<div class='nav-eyebrow'>Administração / RH</div>",unsafe_allow_html=True)
-    nav_button('⏱️ Tracker de exames','nav_tracker')
-    nav_button('🔁 Padrão Rotativo','nav_padrao')
-    nav_button('👥 Equipe','nav_equipe')
-    nav_button('💰 Fechamento RH','nav_rh')
-    nav_button('⚙️ Turnos e Valores','nav_turnos')
-    nav_button('💾 Backup','nav_backup')
-    st.sidebar.success('🔓 Modo Administrador/RH ativo')
-    st.sidebar.button('🔒 Bloquear administração', key='lock_admin', use_container_width=True, on_click=_lock_admin)
-else:
-    st.sidebar.markdown("<div class='nav-eyebrow'>Acesso restrito</div>",unsafe_allow_html=True)
-    with st.sidebar.popover('🔐 Administração / RH', use_container_width=True):
-        st.caption('Padrão rotativo, edição completa, equipe, valores, fechamento financeiro e backup são restritos.')
-        if not (_secret_value('ADMIN_PASSWORD_HASH') or _secret_value('ADMIN_PASSWORD')):
-            st.warning('Configure ADMIN_PASSWORD_HASH ou ADMIN_PASSWORD nas Variables do Railway para habilitar o acesso administrativo.')
-        st.text_input('Senha administrativa', type='password', key='admin_password_input', placeholder='Senha do Administrador/RH')
-        st.button('Desbloquear', type='primary', use_container_width=True, key='admin_unlock_btn', on_click=_unlock_admin)
-        if st.session_state.get('admin_login_error'):
-            st.error('Senha administrativa incorreta.')
-
-# Proteção no servidor: esconder botões não é suficiente.
-if st.session_state.get('page') in ADMIN_PAGES and not st.session_state.get('admin_auth'):
-    st.session_state['page'] = '📅 Escala'
+for label in allowed_pages:
+    nav_button(label, 'nav_' + label)
+st.sidebar.caption(f'{login} · {ROLES[role]}')
+st.sidebar.button('Sair', on_click=logout)
+if st.session_state.get('page') not in allowed_pages:
+    st.session_state['page'] = SCALE
 
 page=st.session_state['page']; mes_num=int(st.session_state['period_month']); ano=int(st.session_state['period_year']); mes_nome=MESES[mes_num-1]
 
@@ -1198,6 +1191,9 @@ def render_readonly_calendar(pivot,ano,mes):
 if page=='📅 Escala':
     render_period_selector(); mes_num=int(st.session_state['period_month']); ano=int(st.session_state['period_year']); mes_nome=MESES[mes_num-1]
     df_raw=fetch_month_schedule(ano,mes_num); pivot=schedule_to_pivot(df_raw,ano,mes_num); total=calendar.monthrange(ano,mes_num)[1]*3; filled=len(df_raw)
+    if not can_edit_scale:
+        render_readonly_calendar(pivot, ano, mes_num)
+        st.stop()
     if st.session_state.get('medico_alvo_escala') not in ['']+active_names: st.session_state.pop('medico_alvo_escala',None)
     with st.container(border=True):
         st.markdown("<span class='identity-panel-anchor'></span>",unsafe_allow_html=True)
@@ -1260,32 +1256,17 @@ if page=='📅 Escala':
             t2.metric("Valor total no mês", valor_total_fmt)
 
     cobertura=filled/total*100 if total else 0; st.markdown(f"<div class='month-summary'>{filled}/{total} turnos cobertos · {max(total-filled,0)} sem médico · {cobertura:.0f}% de cobertura</div>",unsafe_allow_html=True)
-    with st.expander('⚙️ Administração e ferramentas'):
-        if st.session_state.get('admin_auth'):
-            st.success('🔓 Modo Administrador/RH ativo')
+    if master:
+        with st.expander('⚙️ Administração e ferramentas'):
             a,b=st.columns(2)
             a.button('✨ Aplicar Padrão Rotativo',use_container_width=True,on_click=_toggle_pattern_preview)
             b.button('✏️ Editar escala completa',use_container_width=True,on_click=_toggle_scale_edit)
-        else:
-            st.info('🔒 Aplicar o padrão rotativo e editar a escala completa são ações administrativas.')
-            st.text_input(
-                'Senha administrativa', type='password', key='admin_scale_password',
-                placeholder='Senha do Administrador/RH'
-            )
-            st.button(
-                '🔓 Desbloquear ferramentas administrativas', type='primary', use_container_width=True,
-                key='admin_scale_unlock', on_click=_unlock_admin_inline,
-                args=('admin_scale_password','admin_scale_login_error')
-            )
-            if st.session_state.get('admin_scale_login_error'):
-                st.error('Senha administrativa incorreta.')
-
     # Proteção no servidor/session_state: não basta esconder os botões.
-    if not st.session_state.get('admin_auth'):
+    if not master:
         st.session_state['show_pattern_preview'] = False
         st.session_state['scale_edit_mode'] = False
 
-    if st.session_state.get('admin_auth') and st.session_state['show_pattern_preview']:
+    if master and st.session_state['show_pattern_preview']:
         fix=fetch_fixed_pattern(); desired=build_pattern_assignments(ano,mes_num,fix)
         st.subheader('Prévia do padrão rotativo')
         st.caption('O ciclo reinicia em **Semana 1 no começo de cada mês**. Semanas 5 e 6 repetem Semana 1 e Semana 2.')
@@ -1302,7 +1283,7 @@ if page=='📅 Escala':
         if alterados or vazios: st.warning('Edições manuais divergentes do padrão serão substituídas.')
         if st.checkbox('Estou ciente. Substituir a escala deste mês pelo padrão.') and st.button('Aplicar padrão ao mês',type='primary'):
             ini,fim=month_bounds(ano,mes_num); execute_transacional([('DELETE FROM shift_schedule WHERE shift_date >= %s AND shift_date < %s',(ini,fim)),('INSERT INTO shift_schedule(shift_date,shift_time,doctor_id,doctor_name) VALUES %s',desired)]); st.session_state['show_pattern_preview']=False; st.rerun()
-    if st.session_state.get('admin_auth') and st.session_state['scale_edit_mode']:
+    if master and st.session_state['scale_edit_mode']:
         st.subheader('✏️ Edição administrativa da escala'); calendar.setfirstweekday(calendar.MONDAY); weeks=calendar.monthcalendar(ano,mes_num); existing=df_raw['doctor_name'].dropna().tolist() if not df_raw.empty else []; opts=['']+sorted(set(active_names+existing)); edits=[]
         for i,week in enumerate(weeks):
             data={f'w{i}_d{idx}':(['','',''] if day==0 else [pivot.at[t,day] for t in TURNOS]) for idx,day in enumerate(week)}; dfw=pd.DataFrame(data,index=TURNOS).reset_index().rename(columns={'index':'Turno'}); conf={'Turno':st.column_config.TextColumn('Turno',disabled=True)}
@@ -1313,7 +1294,7 @@ if page=='📅 Escala':
             for dt,t,n in current_state_from_edits(edits,ano,mes_num): rows.append((dt,t,id_by_name[n],n))
             ini,fim=month_bounds(ano,mes_num); execute_transacional([('DELETE FROM shift_schedule WHERE shift_date >= %s AND shift_date < %s',(ini,fim)),('INSERT INTO shift_schedule(shift_date,shift_time,doctor_id,doctor_name) VALUES %s',rows)]); st.session_state['scale_edit_mode']=False; st.rerun()
 
-elif page=='🔄 Trocas':
+elif page=='🔄 Trocas' and can_edit_scale:
     render_period_selector(); mes_num=int(st.session_state['period_month']); ano=int(st.session_state['period_year']); st.header('🔄 Trocas de plantão')
     df=fetch_month_schedule(ano,mes_num)
     if df.empty: st.info('Não há plantões neste mês.')
@@ -1327,7 +1308,7 @@ elif page=='🔄 Trocas':
             idx=st.selectbox('Plantão',list(labels),format_func=lambda x:labels[x]); atual=df.loc[idx]; candidatos=[n for n in active_names if n!=atual['doctor_name']]; novo=st.selectbox('Novo médico',candidatos) if candidatos else None
             if novo and st.button('Substituir médico',type='primary'): execute_query('UPDATE shift_schedule SET doctor_id=%s,doctor_name=%s WHERE shift_date=%s AND shift_time=%s',(id_by_name[novo],novo,atual['shift_date'],atual['shift_time'])); st.rerun()
 
-elif page=='🔁 Padrão Rotativo' and st.session_state.get('admin_auth'):
+elif page=='🔁 Padrão Rotativo':
     st.header('🔁 Padrão Rotativo')
     st.info('A rotação **reinicia todo mês**: a primeira linha do calendário é sempre Semana 1, depois Semana 2, 3 e 4. Se houver uma quinta ou sexta linha, ela repete Semana 1 e Semana 2.')
     st.caption(f'Exemplo em {MESES[int(st.session_state["period_month"])-1]} {int(st.session_state["period_year"])}:')
@@ -1346,7 +1327,7 @@ elif page=='🔁 Padrão Rotativo' and st.session_state.get('admin_auth'):
                     if n: rows.append((w,wd,t,id_by_name[n],n))
         execute_transacional([('DELETE FROM fixed_schedule_4w',None),('INSERT INTO fixed_schedule_4w(week_num,weekday,shift_time,doctor_id,doctor_name) VALUES %s',rows)]); st.rerun()
 
-elif page=='👥 Equipe' and st.session_state.get('admin_auth'):
+elif page=='👥 Equipe':
     st.header('👥 Equipe médica')
     with st.form('add_doc',clear_on_submit=True):
         n=st.text_input('Nome do médico'); ok=st.form_submit_button('➕ Adicionar')
@@ -1355,7 +1336,7 @@ elif page=='👥 Equipe' and st.session_state.get('admin_auth'):
         a,b=st.columns([4,1]); a.write(f"{'🟢' if r['ativo'] else '⚪'} {r['name']}");
         if b.button('Inativar' if r['ativo'] else 'Reativar',key=f'doc_{r["id"]}'): execute_query('UPDATE doctors SET ativo=%s WHERE id=%s',(not bool(r['ativo']),int(r['id']))); st.rerun()
 
-    if not df_docs.empty:
+    if master and not df_docs.empty:
         with st.expander('✏️ Corrigir nome de médico'):
             rename_id=st.selectbox('Médico',df_docs['id'].astype(int).tolist(),format_func=lambda x:name_by_id.get(int(x),str(x)),key='rename_doctor_id')
             atual_nome=name_by_id.get(int(rename_id),''); novo_nome=st.text_input('Novo nome',value=atual_nome,key='rename_doctor_name')
@@ -1370,14 +1351,14 @@ elif page=='👥 Equipe' and st.session_state.get('admin_auth'):
                         ('UPDATE fixed_schedule_4w SET doctor_name=%s WHERE doctor_id=%s',(novo_nome,int(rename_id))),
                     ]); st.success('Nome atualizado sem perder o histórico.'); st.rerun()
 
-elif page=='⚙️ Turnos e Valores' and st.session_state.get('admin_auth'):
+elif page=='⚙️ Turnos e Valores':
     st.header('⚙️ Turnos e valores'); df=get_shift_types(); edit=df.copy(); edit['start_time']=edit['start_time'].astype(str).str[:5]; edit['end_time']=edit['end_time'].astype(str).str[:5]; ed=st.data_editor(edit,hide_index=True,use_container_width=True,disabled=['name'])
     if st.button('💾 Salvar turnos e valores',type='primary'):
         ops=[]
         for _,r in ed.iterrows(): ops.append(('UPDATE shift_types SET start_time=%s::time,end_time=%s::time,value=%s WHERE name=%s',(r['start_time'],r['end_time'],float(r['value']),r['name'])))
         execute_transacional(ops); st.rerun()
 
-elif page=='💰 Fechamento RH' and st.session_state.get('admin_auth'):
+elif page=='💰 Fechamento RH':
     render_period_selector(); mes_num=int(st.session_state['period_month']); ano=int(st.session_state['period_year']); mes_nome=MESES[mes_num-1]; st.header(f'💰 Fechamento RH · {mes_nome} {ano}'); df=fetch_month_schedule(ano,mes_num); types=get_shift_types(); rows=[(pd.Timestamp(r['shift_date']).date(),r['shift_time'],r['doctor_name']) for _,r in df.iterrows()]; resumo=financial_summary_from_rows(rows,types); total=float(resumo['Total'].sum()) if not resumo.empty else 0; a,b,c=st.columns(3); a.metric('Custo da escala',f'R$ {total:,.2f}'); b.metric('Plantões',len(rows)); c.metric('Médicos',resumo['doctor_name'].nunique() if not resumo.empty else 0)
     if not resumo.empty:
         st.dataframe(resumo.rename(columns={'doctor_name':'Médico','Total_Plantões':'Plantões','Total':'Total (R$)'}),hide_index=True,use_container_width=True)
@@ -1390,11 +1371,13 @@ elif page=='💰 Fechamento RH' and st.session_state.get('admin_auth'):
             calendar.setfirstweekday(calendar.MONDAY); st.session_state['rh_pdf']=generate_pdf_semanal(calendar.monthcalendar(ano,mes_num),schedule_to_pivot(df,ano,mes_num),resumo,mes_nome,ano,types)
         if st.session_state.get('rh_pdf'): st.download_button('⬇️ Baixar PDF oficial',data=st.session_state['rh_pdf'],file_name=f'Fechamento_RH_Escala_{mes_nome}_{ano}.pdf',mime='application/pdf')
 
-elif page=='💾 Backup' and st.session_state.get('admin_auth'):
+elif page=='💾 Backup':
     st.header('💾 Backup e restauração')
     st.caption('O ZIP completo inclui equipe, escala, padrão rotativo, valores dos turnos e configurações.')
     if st.button('📦 Preparar backup completo',type='primary'): st.session_state['backup']=create_full_backup_zip()
     if st.session_state.get('backup'): st.download_button('⬇️ Baixar backup ZIP',data=st.session_state['backup'],file_name=f'backup_escala_{hoje:%Y%m%d}.zip',mime='application/zip')
+    if not master:
+        st.stop()
     st.divider(); st.subheader('Restaurar')
     st.warning('A restauração substitui dados. Um backup automático do estado atual é preparado antes da operação.')
     up=st.file_uploader('Backup ZIP completo ou CSV antigo da escala',type=['zip','csv']); conf=st.checkbox('Confirmo que quero substituir os dados abrangidos pelo arquivo.')
@@ -1409,6 +1392,37 @@ elif page=='💾 Backup' and st.session_state.get('admin_auth'):
         st.download_button('🛟 Baixar backup automático anterior à última restauração',data=st.session_state['pre_restore_backup'],file_name=f'backup_pre_restore_{hoje:%Y%m%d}.zip',mime='application/zip')
 
 
-elif page=='⏱️ Tracker de exames' and st.session_state.get('admin_auth'):
+elif page=='⏱️ Tracker de exames':
     from tracker_exames import render_tracker
     render_tracker(fetch_data, execute_query, fetch_doctors)
+
+elif page == ACCESS and master:
+    st.header('Gestão de acessos')
+    accounts = fetch_data('SELECT login, role, active FROM help_private.accounts ORDER BY login')
+    st.dataframe(accounts.rename(columns={'login':'Usuário', 'role':'Perfil', 'active':'Ativo'}), hide_index=True)
+    with st.form('create_account', clear_on_submit=True):
+        new_login = st.text_input('Novo usuário').strip().lower()
+        new_role = st.selectbox('Perfil', list(ROLES), format_func=ROLES.get)
+        new_password = st.text_input('Senha inicial', type='password')
+        if st.form_submit_button('Criar usuário'):
+            if not new_login or not new_password:
+                st.error('Informe usuário e senha.')
+            else:
+                salt = os.urandom(16).hex()
+                verifier = salt + ':' + password_digest(new_password, salt)
+                try:
+                    execute_query('INSERT INTO help_private.accounts(login,role,verifier) VALUES (%s,%s,%s)', (new_login,new_role,verifier))
+                except psycopg2.errors.UniqueViolation:
+                    st.error('Este usuário já existe.')
+                else:
+                    st.rerun()
+    for row in accounts.itertuples(index=False):
+        if row.login in ('master', login):
+            continue
+        with st.form('update_account_' + row.login):
+            st.write(row.login)
+            updated = st.selectbox('Perfil', list(ROLES), index=list(ROLES).index(row.role), format_func=ROLES.get, key='role_'+row.login)
+            active = st.checkbox('Ativo', value=row.active, key='active_'+row.login)
+            if st.form_submit_button('Salvar'):
+                execute_query('UPDATE help_private.accounts SET role=%s, active=%s WHERE login=%s', (updated,active,row.login))
+                st.rerun()
