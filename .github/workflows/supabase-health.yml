@@ -1,0 +1,27 @@
+name: Verificar Supabase
+on:
+  schedule:
+    - cron: '23 */8 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Consultar banco de dados
+        env:
+          PGDATABASE: ${{ secrets.DATABASE_URL }}
+          PGCONNECT_TIMEOUT: '15'
+          PGSSLMODE: require
+        run: |
+          if [[ -z "$PGDATABASE" ]]; then
+            echo "::error::Configure o secret DATABASE_URL no repositório."
+            exit 1
+          fi
+          psql -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1;' 2>/dev/null || {
+            echo "::error::Falha na consulta ao Supabase. Confira a conexão e o estado do projeto."
+            exit 1
+          }
