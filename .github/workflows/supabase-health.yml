@@ -1,5 +1,8 @@
 name: Verificar Supabase
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/supabase-health.yml']
   schedule:
     - cron: '23 */8 * * *'
   workflow_dispatch:
@@ -14,6 +17,10 @@ jobs:
       - name: Consultar banco de dados
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PGHOST: aws-1-sa-east-1.pooler.supabase.com
+          PGUSER: postgres.xumwhsikumbsdqacfewj
+          PGPORT: '5432'
+          PGDATABASE: postgres
           PGCONNECT_TIMEOUT: '15'
           PGSSLMODE: require
         run: |
@@ -21,7 +28,18 @@ jobs:
             echo "::error::Configure o secret DATABASE_URL no repositório."
             exit 1
           fi
-          psql --dbname="$DATABASE_URL" -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1;' 2>"$RUNNER_TEMP/psql.err" || {
+          PGPASSWORD=$(python3 - <<'PY'
+          import os
+          from urllib.parse import unquote, urlsplit
+          uri = urlsplit(os.environ["DATABASE_URL"])
+          password = unquote(uri.password or "")
+          if not password or password in ("[YOUR-DATABASE-PASSWORD]", "[YOUR-PASSWORD]"):
+              raise SystemExit("Configure a senha real do banco no secret DATABASE_URL.")
+          print(password, end="")
+          PY
+          )
+          export PGPASSWORD
+          psql -X -w -v ON_ERROR_STOP=1 -c 'SELECT 1;' 2>"$RUNNER_TEMP/psql.err" || {
             case "$(cat "$RUNNER_TEMP/psql.err")" in
               *"password authentication failed"*) reason="Senha recusada pelo banco." ;;
               *"Network is unreachable"*) reason="Rede inacessível. Use a URL IPv4 do Session pooler." ;;
