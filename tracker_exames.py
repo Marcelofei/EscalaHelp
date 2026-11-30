@@ -301,9 +301,7 @@ def ensure_tables(execute_query):
 
 
 def render_tracker(fetch_data, execute_query, fetch_doctors):
-    if not st.session_state.get('admin_auth'):
-        st.error('Desbloqueie a administração para acessar o tracker.')
-        return
+    # A navegação em app.py valida o perfil da conta antes de chamar este módulo.
     ensure_tables(execute_query)
     st.header('⏱️ Tracker de exames · TC, RX e MMG')
     st.caption('Prazos desde a realização · horário de Fortaleza · classificação pela coluna Prioridade.')
