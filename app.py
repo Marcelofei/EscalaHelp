@@ -768,19 +768,65 @@ def aplicar_estilo_visual():
     st.markdown("""
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
-    :root,.stApp{--background-color:#0D1420!important;--secondary-background-color:#111A29!important;--text-color:#E6EAF2!important;--primary-color:#3B82F6!important}
+    :root,.stApp{color-scheme:dark;--background-color:#0D1420!important;--secondary-background-color:#111A29!important;--text-color:#E6EAF2!important;--primary-color:#2563EB!important;color:#E6EAF2!important}
     html,body,.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"],[data-testid="stHeader"],.main{background:#0D1420!important}
     [data-testid="stHeader"]{background:transparent!important} html,body,[class*="css"]{font-family:'Inter',sans-serif}
     h1,h2,h3,h4,h5,h6{font-family:'Inter',sans-serif!important;color:#F4F6FA!important;font-weight:700!important}
     .stApp label,.stApp .stMarkdown,.stApp .stMarkdown p,.stApp [data-testid="stWidgetLabel"] p{color:#E6EAF2!important}
-    .stApp [data-testid="stCaptionContainer"]{color:#7B8AA3!important}
-    section[data-testid="stSidebar"]{background:#111A29!important;border-right:1px solid #1E2A3D}
+    .stApp [data-testid="stCaptionContainer"]{color:#A8B6CC!important}
+    section[data-testid="stSidebar"]{background:#111A29!important;color:#E6EAF2!important;border-right:1px solid #1E2A3D}
     .stApp [data-baseweb="select"]>div,.stApp [data-baseweb="input"]>div,.stApp input,.stApp textarea{background:#0D1420!important;border:1px solid #26324A!important;color:#E6EAF2!important;border-radius:8px!important}
     .stButton button{border-radius:8px!important;font-weight:600!important}
+    /* O tema salvo no navegador pode ser claro. Garanta pares de fundo/texto
+       também nos controles e nos menus renderizados fora de .stApp. */
+    :is(.stApp,[data-testid="stPopoverBody"],[data-testid="stDialog"]){color:#E6EAF2!important}
+    :is(.stApp,[data-testid="stPopoverBody"],[data-testid="stDialog"]) :is(input,textarea){
+        background:#0D1420!important;color:#E6EAF2!important;
+        -webkit-text-fill-color:#E6EAF2!important;caret-color:#E6EAF2!important;
+    }
+    :is(.stApp,[data-testid="stPopoverBody"],[data-testid="stDialog"]) :is(input,textarea)::placeholder{
+        color:#A8B6CC!important;-webkit-text-fill-color:#A8B6CC!important;opacity:1;
+    }
+    [data-baseweb="select"],[data-baseweb="select"] *{color:#E6EAF2!important}
+    [data-baseweb="select"]>div{background:#0D1420!important;border-color:#475569!important}
+    :is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) [role="group"]{
+        background:#0D1420!important;color:#E6EAF2!important;border-color:#475569!important;
+    }
+    [data-baseweb="tag"]{background:#243C5D!important;color:#E6EAF2!important}
+    [data-baseweb="popover"],[data-baseweb="menu"],[role="listbox"],
+    [data-testid="stPopoverBody"],[data-testid="stDialog"] [role="dialog"]{
+        background:#111A29!important;color:#E6EAF2!important;
+    }
+    [role="option"],[role="option"] *{background:#111A29!important;color:#E6EAF2!important}
+    [role="option"]:hover,[role="option"][aria-selected="true"]{
+        background:#243C5D!important;color:#FFFFFF!important;
+    }
+    [data-testid="stExpander"] summary,[data-testid="stExpander"] summary *,
+    [data-testid="stPopoverBody"] :is(label,p,summary),
+    [data-testid="stDialog"] :is(label,p,summary){color:#E6EAF2!important}
+    [data-testid^="stBaseButton-"],[data-testid^="stBaseLinkButton-"],
+    [data-testid="stPopoverButton"],a[data-testid="stLinkButton"]{
+        background:#1E2A3D!important;color:#E6EAF2!important;border:1px solid #475569!important;
+    }
+    [data-testid^="stBaseButton-"] :is(p,span,svg){color:inherit!important}
+    [data-testid^="stBaseButton-"]:hover{background:#243C5D!important;border-color:#93C5FD!important}
+    [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"]{
+        background:#2563EB!important;color:#FFFFFF!important;border-color:#2563EB!important;
+    }
+    [data-testid^="stBaseButton-"]:disabled{
+        background:#182232!important;color:#A8B6CC!important;border-color:#334155!important;opacity:1!important;
+    }
+    [data-testid="stFileUploaderDropzone"]{background:#111A29!important;border:1px dashed #64748B!important}
+    [data-testid="stFileUploader"] :is(p,span,small){color:#E6EAF2!important}
+    [data-testid="stExpander"] summary{background:#111A29!important}
+    [data-testid="stAlert"],[data-testid="stAlertContainer"]{background:#1E2A3D!important;color:#E6EAF2!important}
+    [data-testid="stAlert"] :is(p,li){color:#E6EAF2!important}
+    [data-testid="stTable"] :is(th,td){background:#111A29!important;color:#E6EAF2!important;border-color:#475569!important}
+    [data-testid="stMetricLabel"],[data-testid="stMetricLabel"] p{color:#E6EAF2!important}
     div[data-testid="stMetric"]{background:#111A29!important;border:1px solid #1E2A3D;border-radius:12px;padding:.9rem 1.1rem}
     div[data-testid="stMetricValue"]{font-family:'JetBrains Mono',monospace!important;color:#F4F6FA!important}
     div[data-testid="stExpander"],div[data-testid="stPopover"]{border:1px solid #1E2A3D!important;border-radius:12px!important;background:#111A29!important}
-    .nav-eyebrow{font-size:.68rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:#5C6A84!important;margin:1rem 0 .5rem .1rem}
+    .nav-eyebrow{font-size:.68rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:#A8B6CC!important;margin:1rem 0 .5rem .1rem}
     .sidebar-brand{display:flex;align-items:center;gap:12px;padding:6px 0 14px}.sidebar-brand .badge{background:linear-gradient(135deg,#2563EB,#1D4ED8);color:white;font-weight:800;width:44px;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center}.sidebar-brand .nome{font-weight:700}.sidebar-brand .depto{color:#7B8AA3;font-size:.78rem}
     .period-hero{text-align:center;padding:4px 0 6px}.period-hero .eyebrow{color:#64748B;font-size:.68rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}.period-hero .title{color:#F8FAFC;font-size:1.7rem;font-weight:800;letter-spacing:-.03em}
     .turno-legend{display:flex;gap:18px;margin:4px 0 14px;flex-wrap:wrap}.turno-legend .item{display:flex;align-items:center;gap:7px;font-size:.82rem;color:#AAB4C8}.turno-legend .dot{width:8px;height:8px;border-radius:50%}.dot-manha{background:#F59E0B}.dot-tarde{background:#06B6D4}.dot-noite{background:#8B5CF6}
