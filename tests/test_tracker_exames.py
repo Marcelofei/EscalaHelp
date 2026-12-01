@@ -60,14 +60,13 @@ class RulesTests(unittest.TestCase):
             self.assertEqual(t.build_tracker([record],shifts,{},self.moment('13:00')).iloc[0]['Situação'],'Conferir')
         self.assertEqual(t.build_tracker([self.record('Hosp Trauma')],{},{},self.moment('13:00')).iloc[0]['Situação'],'Conferir')
     def test_modalities(self):
-        for value in ['CT','CT\\OT','TC']:
+        for value in ['CT','CT\\OT']:
             self.assertEqual(t.modality_group(value),'TC')
-        for value in ['DX','OT\\CR','RX','DO\\OT\\CR']:
+        for value in ['DX','OT\\CR','CR','OT\\DX']:
             self.assertEqual(t.modality_group(value),'RX')
-        for value in ['MG','MG\\OT','OT\\MG','MMG','mamografia']:
-            self.assertEqual(t.modality_group(value),'MMG')
-        self.assertIn('conferir',t.modality_group('MG\\DX'))
-        for value in ['OT\\MR','MR','TE','OT','US\\SR','MAPA','XA\\OT']:
+        self.assertIn('conferir',t.modality_group('CT\\DX'))
+        for value in ['OT\\MR','MR','DO','DO\\OT\\CR','TE','OT','US\\SR','MAPA','XA\\OT',
+                      'MG','MG\\OT','MMG','MAMOGRAFIA','TC','RX']:
             self.assertIsNone(t.modality_group(value))
     def test_priority_only(self):
         raw=pd.DataFrame([{'Prioridade':'','Nome do paciente':'teste','Data do exame':'25/11/2026 10:00','Modalidade':'CT','Descrição do exame':'TC','Convênio':'Oncologia'}]*2)
@@ -85,7 +84,7 @@ class RulesTests(unittest.TestCase):
         ])
         message=t.build_whatsapp_message('Iago',exams,self.moment('13:58'))
         self.assertEqual(message, 'Bom dia Dr(a). Iago,\n\n'
-            'Essas são suas pendências de laudo TC/RX/MMG do Hospital HELP — atualização de 25/11/2026 13:58.\n'
+            'Essas são suas pendências de laudo TC/RX do Hospital HELP — atualização de 25/11/2026 13:58.\n'
             'Segue a relação e detalhamento dos exames para liberação:\n\n'
             'PRONTO ATENDIMENTO (Prioridade)\n26/10 - RX - 01\n\n'
             'URGENTE (Prioridade)\nSem pendências.\n\n'
@@ -154,25 +153,25 @@ class RulesTests(unittest.TestCase):
 
     def source_record(self, **changes):
         record={'ID':'1','Accession Nº':'A1','Prioridade':'','Nome do paciente':'Paciente teste',
-                'Data do exame':'23/11/2026 10:00','Modalidade':'MG\\OT','Descrição do exame':'Mamografia'}
+                'Data do exame':'23/11/2026 10:00','Modalidade':'CT\\OT','Descrição do exame':'TC teste'}
         record.update(changes)
         return record
 
     def test_multi_file_union_preserves_within_file_rows_and_merges_cross_file_copies(self):
         first=self.source_record()
-        second=self.source_record(**{'ID':'2','Accession Nº':'A2','Modalidade':'CT'})
+        second=self.source_record(**{'ID':'2','Accession Nº':'A2','Modalidade':'DX'})
         records,excluded,duplicates,sheets=t.merge_uploads([
             ('a.csv',self.csv_file([first,first])),
             ('b.csv',self.csv_file([first,second])),
         ])
         self.assertEqual((len(records),excluded,duplicates,sheets),(3,0,1,2))
-        self.assertEqual([r['modalidade'] for r in records],['MMG','MMG','TC'])
+        self.assertEqual([r['modalidade'] for r in records],['TC','TC','RX'])
         self.assertEqual([o['arquivo'] for o in records[0]['origens']],['a.csv','b.csv'])
         out=t.build_tracker(records,{},'Otávio',self.moment('13:58'))
         self.assertTrue((out['Médico']=='Otávio').all())
         message=t.build_whatsapp_message('Otávio',out,self.moment('13:58'))
-        self.assertIn('23/11 - MMG - 02',message)
-        self.assertIn('23/11 - TC - 01',message)
+        self.assertIn('23/11 - TC - 02',message)
+        self.assertIn('23/11 - RX - 01',message)
         self.assertNotIn('Paciente teste',message)
 
     def test_multiple_spreadsheets_inside_zip_and_standalone_file(self):
@@ -202,6 +201,59 @@ class RulesTests(unittest.TestCase):
             ('a.csv',self.csv_file([row])),
             ('b.csv',self.csv_file([self.source_record(**{'Descrição do exame':'Outro exame'})])),
         ])
+        self.assertEqual((len(records),duplicates),(2,0))
+
+    def test_import_filters_exact_modality_codes_and_keeps_performer(self):
+        frame=pd.DataFrame([self.source_record(**{'Modalidade':modality,'Realizante':'  Dra. Nome Original  '})
+                            for modality in ['CT\\OT','OT\\DX','CR','DO','DO\\OT\\CR','MG','MR','US','TC','RX']])
+        records,excluded=t.prepare_records(frame)
+        self.assertEqual((len(records),excluded),(3,7))
+        self.assertEqual([r['modalidade'] for r in records],['TC','RX','RX'])
+        self.assertTrue(all(r['realizante']=='Dra. Nome Original' for r in records))
+        out=t.build_tracker(records,{},None,self.moment('13:58'))
+        self.assertTrue((out['Médico']=='Dra. Nome Original').all())
+        self.assertTrue((out['Origem do responsável']=='Realizante do arquivo').all())
+        self.assertTrue((out['Conferência']=='').all())
+
+    def test_performer_overrides_all_schedule_rules_even_without_registered_doctor(self):
+        shifts={(dt.date(2026,11,25),'Manhã'):'Outro médico'}
+        for priority in ['Hosp Trauma','Pronto Atendimento','Urgente','Internado','Oncologia','']:
+            record=self.record(priority,realizante='Dr. Exportado')
+            out=t.build_tracker([record],shifts,None,self.moment('13:58')).iloc[0]
+            self.assertEqual(out['Médico'],'Dr. Exportado')
+            self.assertEqual(out['Escala de referência'],'')
+            self.assertEqual(out['Conferência'],'')
+        for day in ['23/11/2026','22/11/2026']:
+            out=t.build_tracker([self.record('Oncologia',day+' 10:00',realizante='Dr. Exportado')],{},None,self.moment('13:58')).iloc[0]
+            self.assertEqual(out['Médico'],'Dr. Exportado')
+            self.assertEqual(out['Conferência'],'')
+        invalid=self.record('Pronto Atendimento','inválida',realizante='Dr. Exportado')
+        out=t.build_tracker([invalid],{},None,self.moment('13:58')).iloc[0]
+        self.assertEqual(out['Médico'],'Dr. Exportado')
+        self.assertEqual(out['Situação'],'Conferir')
+
+    def test_empty_performer_falls_back_and_absent_column_remains_compatible(self):
+        shifts={(dt.date(2026,11,25),'Manhã'):'Médico da escala'}
+        for name in ['', '   ',None,float('nan')]:
+            out=t.build_tracker([self.record('Pronto Atendimento',realizante=name)],shifts,None,self.moment('13:58')).iloc[0]
+            self.assertEqual(out['Médico'],'Médico da escala')
+            self.assertEqual(out['Origem do responsável'],'Escala')
+        records,_=t.prepare_records(pd.DataFrame([self.source_record()]))
+        self.assertEqual(records[0]['realizante'],'')
+        empty=self.source_record(**{'Realizante':float('nan')})
+        records,_=t.prepare_records(pd.DataFrame([empty]))
+        self.assertEqual(records[0]['realizante'],'')
+
+    def test_old_snapshot_excluded_modalities_are_not_reported(self):
+        records=[dict(self.record(),modalidade=modality) for modality in ['TC','RX','MMG','MR','DO']]
+        out=t.build_tracker(records,{},'Otávio',self.moment('13:58'))
+        self.assertEqual(set(out['Modalidade']),{'TC','RX'})
+        self.assertEqual(len(out),2)
+
+    def test_different_performers_are_not_silently_merged(self):
+        files=[(name,self.csv_file([self.source_record(**{'Realizante':doctor})]))
+               for name,doctor in [('a.csv','Dr. A'),('b.csv','Dr. B')]]
+        records,_,duplicates,_=t.merge_uploads(files)
         self.assertEqual((len(records),duplicates),(2,0))
 
 if __name__=='__main__':

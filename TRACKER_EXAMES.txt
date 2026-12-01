@@ -1,4 +1,4 @@
-Hospital HELP — Tracker de exames TC/RX/MMG
+Hospital HELP — Tracker de exames TC/RX
 
 INSTALAÇÃO
 Envie app.py, tracker_exames.py e requirements.txt para a mesma pasta do projeto.
@@ -20,7 +20,7 @@ unificadas mantendo as origens. Linhas distintas com o mesmo ID/acesso,
 sem identificador e repetições dentro da mesma planilha são preservadas.
 A conferência mostra arquivos, planilhas, linhas aceitas/excluídas e repetições.
 Ao trocar os arquivos, a confirmação de substituição é desmarcada.
-Confirme a substituição da lista anterior. Apenas TC, RX e MMG serão armazenados.
+Confirme a substituição da lista anterior. Apenas TC e RX serão armazenados.
 A lista importada persiste no PostgreSQL. A atribuição usa a escala de plantões.
 A antiga escala manual de laudos é preservada no banco, mas não é utilizada.
 A importação não altera a escala de plantões.
@@ -60,7 +60,7 @@ WHATSAPP
 Selecione o médico e informe o telefone com código do país e DDD.
 Confira a mensagem e abra o WhatsApp para enviar. Não há envio automático
 nem confirmação de entrega. A mensagem resume quantidades por prioridade,
-data de realização e modalidade (TC, RX ou MMG), sem nomes de pacientes ou acessos.
+data de realização e modalidade (TC ou RX), sem nomes de pacientes ou acessos.
 Seções: Pronto Atendimento, Urgente, Internos, Hosp Trauma e Eletivos.
 Oncologia e Sem prioridade são somadas em Eletivos apenas na mensagem;
 os prazos individuais de 4 e 5 dias continuam preservados no tracker.
@@ -79,6 +79,21 @@ Sintaxe verificada com py_compile e regras verificadas com testes isolados.
 A integração com o PostgreSQL e o envio pelo WhatsApp precisam ser conferidos
 no ambiente do hospital.
 
-MMG: aceita os códigos MG, MMG e MAMOGRAFIA, inclusive MG\OT.
-Os prazos e a atribuição por prioridade são os mesmos das demais modalidades.
-Para recuperar MMG excluída de importações antigas, reimporte as exportações.
+MODALIDADES E REALIZANTE
+A importação aceita somente os códigos CR, DX e CT.
+CR e DX são exibidos como RX; CT é exibido como TC.
+OT e SR são aceitos como códigos auxiliares nas combinações, como CT\OT.
+Combinações com outras modalidades clínicas, como DO\CR, são excluídas.
+DO, MG, MR, US e demais modalidades não participam do tracker e das mensagens.
+
+Quando a coluna Realizante estiver preenchida, o nome original é mantido,
+mesmo sem correspondência no cadastro de médicos ou com diferença para a escala.
+Somente campos vazios, nulos ou com espaços usam a escala e a regra semanal.
+A prioridade continua determinando o prazo, independentemente do Realizante.
+A coluna Origem do responsável informa se o nome veio do arquivo ou da escala.
+A união de arquivos também considera o Realizante e a modalidade original;
+linhas com realizantes diferentes são preservadas, sem escolher um deles.
+
+Reimporte as exportações para aplicar o Realizante aos dados já salvos:
+as versões anteriores não armazenavam essa coluna. A ausência da coluna
+Realizante continua aceita para compatibilidade e usa as regras de escala.
