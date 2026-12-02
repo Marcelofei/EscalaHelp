@@ -1,4 +1,4 @@
-"""Tracker de TC/RX integrado ao banco e à escala do Hospital HELP."""
+"""Tracker de TC/RX/MG integrado ao banco e à escala do Hospital HELP."""
 from collections import Counter
 import datetime as dt
 import io
@@ -13,6 +13,8 @@ import pandas as pd
 import streamlit as st
 
 TZ = ZoneInfo('America/Fortaleza')
+MG_WEEK = [('Segunda', 'Jéssica'), ('Terça', 'Mariana'), ('Quarta', 'Ana Flávia'),
+           ('Quinta', 'Otávio'), ('Sexta', 'Marcelo'), ('Sábado', 'Marcelo'), ('Domingo', None)]
 RULES = {
     'hosp trauma': ('🔴 Trauma', 2, 'plantao'),
     'hospital de trauma': ('🔴 Trauma', 2, 'plantao'),
@@ -36,6 +38,9 @@ def modality_group(value):
     # e não exames adicionais por token. OT isolado não é classificado.
     tokens = set(re.split(r'[\\/;,\s]+', str(value).upper().strip()))
     clinical_tokens = tokens - {'OT', 'SR', ''}
+    mammography = {'MG', 'MMG', 'MAMOGRAFIA'}
+    if clinical_tokens & mammography:
+        return 'MG' if clinical_tokens <= mammography else 'MG — conferir'
     if not clinical_tokens or not clinical_tokens <= {'CR', 'DX', 'CT'}:
         return None
     ct = 'CT' in clinical_tokens
@@ -218,7 +223,7 @@ def build_tracker(records, shifts, monday_doctor=None, now=None):
     for record in records:
         # Snapshots antigos podem conter modalidades que saíram do escopo.
         modality = (modality_group(record['modalidade_origem']) if 'modalidade_origem' in record
-                    else record['modalidade'] if record['modalidade'] in ('TC','RX','TC/RX — conferir') else None)
+                    else 'MG' if record['modalidade'] == 'MMG' else record['modalidade'] if record['modalidade'] in ('TC','RX','MG','TC/RX — conferir','MG — conferir') else None)
         if modality is None:
             continue
         rule = RULES.get(normalize(record['prioridade']))
@@ -235,12 +240,18 @@ def build_tracker(records, shifts, monday_doctor=None, now=None):
             issues.append('Realização no futuro')
         if modality.endswith('— conferir'):
             issues.append('Modalidade ambígua')
+        if modality == 'MG' and performed and not owner:
+            weekday, owner = MG_WEEK[performed.weekday()]
+            owner_source = 'Agenda de mamografia'
+            slot_label = f'{performed:%d/%m/%Y} · {weekday} · MG'
+            if not owner:
+                issues.append('Domingo sem responsável na agenda de MG')
         if rule and performed:
-            if not owner and rule[2] == 'laudos':
+            if modality in ('TC', 'RX', 'TC/RX — conferir') and not owner and rule[2] == 'laudos':
                 owner, slot_label, issue = reporting_owner(performed, shifts, monday_doctor)
                 if issue:
                     issues.append(issue)
-            elif not owner:
+            elif modality in ('TC', 'RX', 'TC/RX — conferir') and not owner:
                 day, slot = assignment_slot(performed, rule[2])
                 slot_label = f'{day:%d/%m/%Y} · {slot}'
                 owner = shifts.get((day, slot))
@@ -278,7 +289,7 @@ def build_tracker(records, shifts, monday_doctor=None, now=None):
 
 def build_whatsapp_message(recipient, exams, now):
     lines = [f'Bom dia Dr(a). {recipient},', '',
-             f'Essas são suas pendências de laudo TC/RX do Hospital HELP — atualização de {now:%d/%m/%Y %H:%M}.',
+             f'Essas são suas pendências de laudo TC/RX/MG do Hospital HELP — atualização de {now:%d/%m/%Y %H:%M}.',
              'Segue a relação e detalhamento dos exames para liberação:']
     sections = {
         'PRONTO ATENDIMENTO (Prioridade)': {},
@@ -305,7 +316,7 @@ def build_whatsapp_message(recipient, exams, now):
         lines.extend(['', title])
         if not counts:
             lines.append('Sem pendências.')
-        for (day, modality), count in sorted(counts.items(), key=lambda item: (item[0][0], {'TC':0, 'RX':1}[item[0][1]])):
+        for (day, modality), count in sorted(counts.items(), key=lambda item: (item[0][0], {'TC':0, 'RX':1, 'MG':2}[item[0][1]])):
             lines.append(f'{day:%d/%m} - {modality} - {count:02d}')
     return '\n'.join(lines)
 
@@ -320,8 +331,8 @@ def ensure_tables(execute_query):
 def render_tracker(fetch_data, execute_query, fetch_doctors):
     # A navegação em app.py valida o perfil da conta antes de chamar este módulo.
     ensure_tables(execute_query)
-    st.header('⏱️ Tracker de exames · TC e RX')
-    st.caption('Modalidades aceitas: CR, DX e CT. Realizante do arquivo tem prioridade; a escala preenche somente os exames sem realizante.')
+    st.header('⏱️ Tracker de exames · TC, RX e MG')
+    st.caption('Modalidades aceitas: CR, DX, CT e MG. Realizante do arquivo tem prioridade; a escala preenche somente os exames sem realizante.')
     st.caption('Prazos desde a realização · horário de Fortaleza · classificação pela coluna Prioridade.')
     with st.expander('Regras de prazo e responsabilidade'):
         st.table(pd.DataFrame([
@@ -332,11 +343,14 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
             ['Oncologia', '4 dias corridos', 'Escala diurna conforme regra semanal abaixo'],
             ['Sem prioridade', '5 dias corridos', 'Escala diurna conforme regra semanal abaixo'],
         ], columns=['Prioridade', 'Prazo', 'Responsável']))
+    with st.expander('📅 Agenda de mamografia (MG)'):
+        st.table(pd.DataFrame([(day, name or 'Conferir') for day, name in MG_WEEK],
+                              columns=['Dia da realização', 'Responsável']))
     docs = fetch_doctors()
     otavios = {int(r['id']): str(r['name']) for _,r in docs.iterrows()
                if r['ativo'] and 'otavio' in re.findall(r'\w+', normalize(r['name']))}
     monday_doctor = next(iter(otavios.values())) if len(otavios) == 1 else None
-    with st.expander('📅 Responsáveis por Oncologia e Rotina'):
+    with st.expander('📅 Responsáveis por Oncologia e Rotina · TC/RX'):
         st.table(pd.DataFrame([
             ['Segunda', 'Otávio (fixo)'], ['Terça', 'Escala da quarta'],
             ['Quarta', 'Escala da quinta'], ['Quinta', 'Escala da sexta'],
@@ -353,14 +367,14 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
     with st.expander('📥 Importar lista de exames pendentes', expanded=True):
         uploads = st.file_uploader('Selecione uma ou mais exportações dos pendentes', type=['zip','xls','xlsx','csv'],
                                    accept_multiple_files=True, key='tracker_uploads', on_change=reset_import_confirmation)
-        st.caption('Os arquivos selecionados serão unidos. Cada importação substitui a lista anterior de TC/RX. A ausência de um exame na nova lista não comprova que foi laudado.')
+        st.caption('Os arquivos selecionados serão unidos. Cada importação substitui a lista anterior de TC/RX/MG. A ausência de um exame na nova lista não comprova que foi laudado.')
         if uploads:
             try:
                 records, excluded, duplicates, sheet_count = merge_uploads([(upload.name, upload.getvalue()) for upload in uploads])
             except Exception as exc:
                 st.error(f'Não foi possível ler a exportação: {exc}')
                 return
-            st.write(f'{len(uploads)} arquivo(s) · {sheet_count} planilha(s) · {len(records)} linhas de TC/RX · {excluded} linhas de outras modalidades excluídas.')
+            st.write(f'{len(uploads)} arquivo(s) · {sheet_count} planilha(s) · {len(records)} linhas de TC/RX/MG · {excluded} linhas de outras modalidades excluídas.')
             st.caption(f'{duplicates} repetição(ões) idêntica(s) entre arquivos unificada(s) por ID/acesso e dados completos. Repetições dentro da mesma planilha são preservadas.')
             consent = st.checkbox('Confirmo que esta é a lista completa de exames pendentes para substituir a anterior.', key='tracker_import_confirm')
             if st.button('Confirmar importação', disabled=not consent or not records, key='tracker_import'):
@@ -392,11 +406,11 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
     now = dt.datetime.now(TZ)
     result = build_tracker(records, shifts, monday_doctor, now)
     if result.empty:
-        st.info('A lista não contém exames de TC/RX.')
+        st.info('A lista não contém exames de TC/RX/MG.')
         return
     st.caption(f'Prazos calculados em {now:%d/%m/%Y %H:%M:%S}. Contagens por linha consolidada; exames distintos com identificadores repetidos são preservados.')
     a,b,c,d = st.columns(4)
-    a.metric('Linhas de TC/RX', len(result))
+    a.metric('Linhas de TC/RX/MG', len(result))
     b.metric('Atrasados atribuídos', int((result['Situação']=='Atrasado').sum()))
     c.metric('No prazo atribuídos', int((result['Situação']=='No prazo').sum()))
     d.metric('Para conferir', int((result['Situação']=='Conferir').sum()))
@@ -411,6 +425,7 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
     st.download_button('⬇️ Backup da lista e referências de escala (JSON)',
                        json.dumps({'records':records,'source_name':str(snapshot.iloc[0]['source_name']),
                                    'imported_at':str(imported),
+                                   'agenda_mg':dict(MG_WEEK),
                                    'reporting_rule':'Seg Otávio; ter–qui dia seguinte; sex segunda seguinte; sáb próprio dia',
                                    'monday_doctor':monday_doctor,
                                    'shift_references':[{'date':day.isoformat(),'period':period,'doctor':doctor}
