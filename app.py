@@ -1070,12 +1070,6 @@ def _period_changed():
     st.session_state.pop('rh_pdf', None)
     st.session_state.pop('rh_pdf_key', None)
 
-def _shift_period(delta):
-    mes=int(st.session_state['period_month'])+delta; ano=int(st.session_state['period_year'])
-    if mes<1: mes,ano=12,ano-1
-    if mes>12: mes,ano=1,ano+1
-    st.session_state['period_month']=mes; st.session_state['period_year']=ano; _period_changed()
-
 def _ir_para_hoje():
     st.session_state['period_month']=hoje.month; st.session_state['period_year']=hoje.year; _period_changed()
 
@@ -1086,15 +1080,14 @@ def _toggle_pattern_preview(): st.session_state['show_pattern_preview']=not st.s
 
 def render_period_selector():
     mes=int(st.session_state['period_month']); ano=int(st.session_state['period_year'])
-    p1,p2,p3=st.columns([1.15,4.7,1.15])
-    p1.button('‹',use_container_width=True,on_click=_shift_period,args=(-1,),key=f'prev_{st.session_state["page"]}')
-    p2.markdown(f"<div class='period-hero'><div class='eyebrow'>Escala</div><div class='title'>{MESES[mes-1]} {ano}</div></div>",unsafe_allow_html=True)
-    p3.button('›',use_container_width=True,on_click=_shift_period,args=(1,),key=f'next_{st.session_state["page"]}')
+    if ano < 2026:
+        ano = st.session_state['period_year'] = 2026
+        _period_changed()
+    st.markdown(f"<div class='period-hero'><div class='eyebrow'>Escala</div><div class='title'>{MESES[mes-1]} {ano}</div></div>",unsafe_allow_html=True)
     a,b,c,d=st.columns([2.3,1.1,1.5,2.3])
     b.button('Hoje',use_container_width=True,on_click=_ir_para_hoje,key=f'today_{st.session_state["page"]}')
     with c.popover('📅 Outro mês',use_container_width=True):
-        years=list(range(hoje.year-3,hoje.year+5));
-        if ano not in years: years=sorted(set(years+[ano]))
+        years = range(2026, max(hoje.year + 4, ano) + 1)
         st.selectbox('Mês',range(1,13),format_func=lambda x:MESES[x-1],key='period_month',on_change=_period_changed)
         st.selectbox('Ano',years,key='period_year',on_change=_period_changed)
 
