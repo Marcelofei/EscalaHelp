@@ -827,7 +827,7 @@ def aplicar_estilo_visual():
     div[data-testid="stMetricValue"]{font-family:'JetBrains Mono',monospace!important;color:#F4F6FA!important}
     div[data-testid="stExpander"],div[data-testid="stPopover"]{border:1px solid #1E2A3D!important;border-radius:12px!important;background:#111A29!important}
     .nav-eyebrow{font-size:.68rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:#A8B6CC!important;margin:1rem 0 .5rem .1rem}
-    .sidebar-brand{display:flex;align-items:center;gap:12px;padding:6px 0 14px}.sidebar-brand .badge{background:linear-gradient(135deg,#2563EB,#1D4ED8);color:white;font-weight:800;width:44px;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center}.sidebar-brand .nome{font-weight:700}.sidebar-brand .depto{color:#7B8AA3;font-size:.78rem}
+    .sidebar-brand{display:flex;align-items:center;gap:12px;padding:6px 0 14px}.sidebar-brand .hospital-logo{display:block;width:82px;height:48px;object-fit:contain;background:white;border-radius:6px;flex:none}.sidebar-brand .nome{font-weight:700}.sidebar-brand .depto{color:#7B8AA3;font-size:.78rem}
     .period-hero{text-align:center;padding:4px 0 6px}.period-hero .eyebrow{color:#64748B;font-size:.68rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}.period-hero .title{color:#F8FAFC;font-size:1.7rem;font-weight:800;letter-spacing:-.03em}
     .turno-legend{display:flex;gap:18px;margin:4px 0 14px;flex-wrap:wrap}.turno-legend .item{display:flex;align-items:center;gap:7px;font-size:.82rem;color:#AAB4C8}.turno-legend .dot{width:8px;height:8px;border-radius:50%}.dot-manha{background:#F59E0B}.dot-tarde{background:#06B6D4}.dot-noite{background:#8B5CF6}
 
@@ -1006,7 +1006,7 @@ if record is None or record.verifier != st.session_state.get('credential_version
         logout()
     with st.columns([1,1.2,1])[1]:
         with st.form('login', clear_on_submit=True):
-            st.markdown("<div class='sidebar-brand'><div class='badge'>HH</div><div><div class='nome'>Hospital HELP</div><div class='depto'>Radiologia</div></div></div>", unsafe_allow_html=True)
+            st.markdown("<div class='sidebar-brand'><img class='hospital-logo' src='https://escolabemcrescer.com.br/wp-content/uploads/2024/04/logo-help-2024.jpg' alt='' referrerpolicy='no-referrer'><div><div class='nome'>Hospital HELP</div><div class='depto'>Radiologia</div></div></div>", unsafe_allow_html=True)
             username = st.text_input('Usuário', value='medico')
             password = st.text_input('Senha', type='password')
             if st.form_submit_button('Entrar', type='primary', use_container_width=True):
@@ -1096,7 +1096,7 @@ def nav_button(label,key):
     st.sidebar.button(label.split(' ', 1)[-1],key=key,type='primary' if st.session_state['page']==label else 'secondary',use_container_width=True,on_click=_set_page,args=(label,))
 
 with st.sidebar:
-    st.markdown("<div class='sidebar-brand'><div class='badge'>HH</div><div><div class='nome'>Hospital HELP</div><div class='depto'>Radiologia</div></div></div>",unsafe_allow_html=True)
+    st.markdown("<div class='sidebar-brand'><img class='hospital-logo' src='https://escolabemcrescer.com.br/wp-content/uploads/2024/04/logo-help-2024.jpg' alt='' referrerpolicy='no-referrer'><div><div class='nome'>Hospital HELP</div><div class='depto'>Radiologia</div></div></div>",unsafe_allow_html=True)
     st.divider()
 
 for label in allowed_pages:
