@@ -423,10 +423,12 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
             st.info('Nenhum exame atribuído sem pendências de conferência.')
             return
         recipient = st.selectbox('Médico destinatário', sorted(eligible['Médico'].unique()), key='tracker_whatsapp_doctor')
-        only_late = st.checkbox('Incluir somente atrasados', value=True)
+        only_late = st.checkbox('Incluir somente atrasados', value=False)
         group = eligible[eligible['Médico']==recipient]
         if only_late:
             group = group[group['Situação']=='Atrasado']
+        late_count = int(group['Situação'].eq('Atrasado').sum())
+        st.caption(f'Total na mensagem: {len(group)} · Atrasados: {late_count} · No prazo: {len(group) - late_count}')
         message = build_whatsapp_message(recipient, group, now)
         text = st.text_area('Mensagem para conferir antes de abrir o WhatsApp', value=message, height=220)
         st.download_button('Baixar mensagem (TXT)', text, file_name='mensagem_pendencias.txt', mime='text/plain')
