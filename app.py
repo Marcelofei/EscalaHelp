@@ -933,8 +933,8 @@ def aplicar_estilo_visual():
     .help-day header {display:flex;align-items:baseline;gap:.4rem;flex-wrap:wrap;margin-bottom:.6rem}
     .help-day time {color:#f4f6fa;font:650 1.35rem/1.1 Inter,sans-serif;letter-spacing:-.04em}
     .help-day small {color:#a8b6cc;font-size:.73rem}
-    .help-shift {border-left:2px solid var(--turn-color);padding-left:.45rem;margin-top:.55rem;overflow-wrap:anywhere;color:#e6eaf2;font-size:.82rem;line-height:1.35}
-    .help-shift small {display:block}
+    .help-shift {border-left:2px solid var(--turn-color);padding-left:.45rem;margin-top:.55rem;overflow-wrap:anywhere;color:#e6eaf2;font-size:1.125rem;font-weight:600;line-height:1.3}
+    .help-shift small {display:block;font-weight:400}
     .help-shift.morning {--turn-color:#f59e0b}.help-shift.afternoon {--turn-color:#06b6d4}.help-shift.night {--turn-color:#8b5cf6}
     .period-hero .title {font-size:clamp(1.5rem,3vw,2.6rem);font-weight:650;letter-spacing:-.055em}
     .period-hero .eyebrow,.sidebar-brand .depto {color:#a8b6cc}
