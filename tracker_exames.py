@@ -231,10 +231,25 @@ def assignment_keys(records):
         yield f'{digest}-{counts[digest]}'
 
 
-def doctor_label(name):
-    if normalize(name) in ('mariana', 'mariana lellis de macedo'):
-        return 'Mariana Lellis de Macedo'
-    return name
+def doctor_labels(names):
+    """Resolve abreviações quando o cadastro e a lista apontam um único nome completo."""
+    labels = {}
+    by_first = {}
+    known = ['Mariana Lellis de Macedo', 'Gabrielle Videres Alves de Almeida', 'Iago Basilio de Sousa']
+    for name in [*known, *names]:
+        if pd.isna(name):
+            continue
+        name = ' '.join(str(name).split())
+        key = normalize(name)
+        if not key:
+            continue
+        labels.setdefault(key, name)
+        if ' ' in key:
+            by_first.setdefault(key.split()[0], set()).add(key)
+    for first, candidates in by_first.items():
+        if first in labels and len(candidates) == 1:
+            labels[first] = labels[next(iter(candidates))]
+    return labels
 
 
 def build_tracker(records, shifts, monday_doctor=None, now=None):
@@ -296,7 +311,7 @@ def build_tracker(records, shifts, monday_doctor=None, now=None):
             'Atrasado há ' + duration(remaining) if remaining < 0 else
             'Vence agora' if remaining == 0 else 'Faltam ' + duration(remaining))
         rows.append({
-            '_chave': record.get('_chave', ''), 'Médico': doctor_label(owner) if owner else 'Sem responsável', 'Paciente': record['paciente'],
+            '_chave': record.get('_chave', ''), 'Médico': owner or 'Sem responsável', 'Paciente': record['paciente'],
             'Exame': record['exame'], 'Modalidade': modality,
             'Origem do responsável': owner_source if owner else 'Não identificado',
             'Prioridade': record['prioridade'] or 'Sem prioridade',
@@ -445,6 +460,10 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
     if result.empty:
         st.info('A lista não contém exames de TC/RX/MG/DO.')
         return
+    labels = doctor_labels([*docs['name'], *result['Médico']])
+    def label(name):
+        return labels.get(normalize(' '.join(name.split())), name)
+    result['Médico'] = result['Médico'].map(label)
     st.caption(f'Prazos calculados em {now:%d/%m/%Y %H:%M:%S}. Contagens por linha consolidada; exames distintos com identificadores repetidos são preservados.')
     a,b,c,d = st.columns(4)
     a.metric('Linhas de TC/RX/MG/DO', len(result))
@@ -467,10 +486,10 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
             row = indexed.loc[key]
             return f"{row['Paciente']} · {row['Exame']} · {row['Realização']} · ID {row['ID']} · linha {row['Linha de origem']} · {row['Médico']}"
         key = st.selectbox('Exame para ajuste', indexed.index.tolist(), format_func=exam_label)
-        doctors = {doctor_label(str(row['name'])) for _, row in docs.iterrows() if row['ativo']}
+        doctors = {label(str(row['name'])) for _, row in docs.iterrows() if row['ativo']}
         doctors.update(result.loc[assigned, 'Médico'])
         options = list(dict.fromkeys(['Usar atribuição automática', 'Tele', 'Repasse'] + sorted(doctors)))
-        current = adjustments.get(key)
+        current = label(adjustments[key]) if key in adjustments else None
         if current and current not in options:
             options.append(current)
         dest = st.selectbox('Responsável ou destino', options, index=options.index(current) if current else 0,
