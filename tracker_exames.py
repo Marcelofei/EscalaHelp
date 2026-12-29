@@ -422,9 +422,25 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
     b.metric('Atrasados atribuídos', int((result['Situação']=='Atrasado').sum()))
     c.metric('No prazo atribuídos', int((result['Situação']=='No prazo').sum()))
     d.metric('Para conferir', int((result['Situação']=='Conferir').sum()))
-    choices = sorted(result['Médico'].unique())
+    from_file = result['Origem do responsável'].eq('Realizante do arquivo')
+    destinations = result['Médico'].map(normalize).str.fullmatch(
+        r'tele|tele[ -]?laudos?|telerradiologia|repassad[oa]|repasse'
+    )
+    confirmed = from_file & ~destinations
+    result['Atribuição'] = 'Realizante do arquivo'
+    result.loc[destinations, 'Atribuição'] = 'Tele / repasse'
+    result.loc[~from_file, 'Atribuição'] = 'Sugestão da escala'
+    result.loc[result['Origem do responsável'].eq('Não identificado'), 'Atribuição'] = 'Sem responsável'
+    scope = st.selectbox('Origem da atribuição', [
+        'Todos os exames', 'Realizante do arquivo', 'Sugestão da escala', 'Tele / repasse', 'Sem responsável'
+    ])
+    scoped = result if scope == 'Todos os exames' else result[result['Atribuição'] == scope]
+    # No filtro geral, os nomes do PACS identificam os destinatários.
+    # As sugestões podem ser consultadas separadamente, inclusive para MG e DO.
+    doctors_in_scope = scoped[confirmed.reindex(scoped.index)] if scope == 'Todos os exames' else scoped
+    choices = sorted(doctors_in_scope['Médico'].unique())
     chosen = st.selectbox('Filtrar por médico', ['Todos']+choices, key='tracker_doctor_filter')
-    view = result if chosen=='Todos' else result[result['Médico']==chosen]
+    view = scoped if chosen=='Todos' else doctors_in_scope[doctors_in_scope['Médico']==chosen]
     status = st.multiselect('Situação', ['Atrasado','No prazo','Conferir'], default=['Atrasado','No prazo','Conferir'])
     view = view[view['Situação'].isin(status)].drop(columns='_segundos')
     st.dataframe(view, hide_index=True, use_container_width=True)
@@ -441,9 +457,10 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
                                   ensure_ascii=False, default=str, indent=2),
                        file_name='backup_tracker_exames.json', mime='application/json')
     with st.expander('📲 Preparar cobrança no WhatsApp'):
-        eligible = result[result['Situação']!='Conferir']
+        st.caption('A cobrança inclui exames com realizante informado no arquivo. Confira os exames sem realizante em Sugestão da escala antes de cobrar um médico.')
+        eligible = result[confirmed & result['Situação'].ne('Conferir')]
         if eligible.empty:
-            st.info('Nenhum exame atribuído sem pendências de conferência.')
+            st.info('Nenhum exame com realizante informado disponível para cobrança.')
             return
         recipient = st.selectbox('Médico destinatário', sorted(eligible['Médico'].unique()), key='tracker_whatsapp_doctor')
         only_late = st.checkbox('Incluir somente atrasados', value=False)
