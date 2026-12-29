@@ -1,4 +1,6 @@
 """Tracker de TC/RX/MG/DO integrado ao banco e à escala do Hospital HELP."""
+from pathlib import Path
+from uuid import UUID
 from collections import Counter
 import datetime as dt
 import hashlib
@@ -270,6 +272,8 @@ def build_tracker(records, shifts, monday_doctor=None, now=None):
         if adjustment:
             owner_source = 'Ajuste no Tracker'
         slot_label, deadline, remaining = '', None, None
+        if owner == 'Conferir realizante':
+            issues.append('Conferir realizante no dispositivo')
         if not rule:
             issues.append('Prioridade não reconhecida')
         if performed is None:
@@ -311,17 +315,15 @@ def build_tracker(records, shifts, monday_doctor=None, now=None):
             'Atrasado há ' + duration(remaining) if remaining < 0 else
             'Vence agora' if remaining == 0 else 'Faltam ' + duration(remaining))
         rows.append({
-            '_chave': record.get('_chave', ''), 'Médico': owner or 'Sem responsável', 'Paciente': record['paciente'],
-            'Exame': record['exame'], 'Modalidade': modality,
+            '_chave': record.get('_chave', ''), 'Médico': owner or 'Sem responsável', 'Referência local': record.get('ref', '')[:12],
+            'Modalidade': modality,
             'Origem do responsável': owner_source if owner else 'Não identificado',
             'Prioridade': record['prioridade'] or 'Sem prioridade',
             'Categoria': rule[0] if rule else 'Não reconhecida',
             'Realização': record['realizacao'],
             'Vencimento': deadline.strftime('%d/%m/%Y %H:%M') if deadline else '',
             'Situação': state, 'Prazo': time_label, 'Escala de referência': slot_label,
-            'Conferência': '; '.join(issues), 'ID': record['id'],
-            'Accession Nº': record['acesso'], 'Linha de origem': record['linha'],
-            'Arquivo(s) de origem': '; '.join(dict.fromkeys(origin['arquivo'] for origin in record.get('origens', []))),
+            'Conferência': '; '.join(issues),
             '_segundos': remaining if remaining is not None else float('inf'),
         })
     if not rows:
@@ -364,13 +366,37 @@ def build_whatsapp_message(recipient, exams, now):
 
 
 def ensure_tables(execute_query):
-    execute_query('''CREATE TABLE IF NOT EXISTS exam_tracker_snapshot (
-        id INTEGER PRIMARY KEY CHECK (id=1), payload TEXT NOT NULL,
-        source_name TEXT NOT NULL, imported_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );''')
+    execute_query('CREATE SCHEMA IF NOT EXISTS help_private')
+    execute_query('''CREATE TABLE IF NOT EXISTS help_private.tracker_operational (
+        id INTEGER PRIMARY KEY CHECK (id=1), payload TEXT NOT NULL, imported_at TIMESTAMPTZ NOT NULL)''')
+    execute_query('''CREATE TABLE IF NOT EXISTS help_private.tracker_imports (
+        request_id UUID PRIMARY KEY)''')
+
+
+def validate_operational_rows(rows, doctors):
+    keys = {'ref', 'modalidade', 'prioridade', 'realizacao', 'realizante'}
+    modalities = {'TC', 'RX', 'MG', 'DO', 'TC/RX - conferir', 'MG - conferir', 'DO - conferir'}
+    seen = set()
+    if not isinstance(rows, list) or not 0 < len(rows) <= 100000:
+        raise ValueError('Quantidade inválida')
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != keys or not all(isinstance(v, str) for v in row.values()):
+            raise ValueError('Campos inválidos')
+        ref = row['ref']
+        if not re.fullmatch('[0-9a-f]{32}', ref) or ref in seen:
+            raise ValueError('Referência inválida')
+        seen.add(ref)
+        if row['modalidade'] not in modalities or row['prioridade'] not in {*RULES, 'conferir'} or row['realizante'] not in doctors:
+            raise ValueError('Classificação inválida')
+        date = row['realizacao']
+        if date and (not re.fullmatch(r'(?:\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}(?::\d{2})?', date) or not parse_performed(date)):
+            raise ValueError('Data inválida')
+    return rows
 
 
 def render_tracker(fetch_data, execute_query, fetch_doctors):
+    import streamlit.components.v1 as components
+    private_import = components.declare_component('help_local_import', path=str(Path(__file__).with_name('tracker_local')))
     # A navegação em app.py valida o perfil da conta antes de chamar este módulo.
     ensure_tables(execute_query)
     execute_query('''CREATE TABLE IF NOT EXISTS exam_tracker_assignment (
@@ -411,31 +437,32 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
         if monday_doctor:
             st.caption(f'Responsável fixo de segunda: {monday_doctor}.')
     with st.expander('📥 Importar lista de exames pendentes', expanded=True):
-        uploads = st.file_uploader('Selecione uma ou mais exportações dos pendentes', type=['zip','xls','xlsx','csv'],
-                                   accept_multiple_files=True, key='tracker_uploads', on_change=reset_import_confirmation)
-        st.caption('Os arquivos selecionados serão unidos. Cada importação substitui a lista anterior de TC/RX/MG/DO. A ausência de um exame na nova lista não comprova que foi laudado.')
-        if uploads:
+        approved = sorted(set(docs['name'].dropna().astype(str)) | set(doctor_labels([]).values())
+                          | {'Tele', 'Repasse', 'Conferir realizante', ''})
+        incoming = private_import(doctors=approved, priorities=list(RULES), key='local_tracker_v1', default=None)
+        if incoming and incoming.get('request') != st.session_state.get('tracker_saved_request'):
             try:
-                records, excluded, duplicates, sheet_count = merge_uploads([(upload.name, upload.getvalue()) for upload in uploads])
-            except Exception as exc:
-                st.error(f'Não foi possível ler a exportação: {exc}')
-                return
-            st.write(f'{len(uploads)} arquivo(s) · {sheet_count} planilha(s) · {len(records)} linhas de TC/RX/MG/DO · {excluded} linhas de outras modalidades excluídas.')
-            st.caption(f'{duplicates} repetição(ões) idêntica(s) entre arquivos unificada(s) por ID/acesso e dados completos. Repetições dentro da mesma planilha são preservadas.')
-            consent = st.checkbox('Confirmo que esta é a lista completa de exames pendentes para substituir a anterior.', key='tracker_import_confirm')
-            if st.button('Confirmar importação', disabled=not consent or not records, key='tracker_import'):
-                execute_query('''INSERT INTO exam_tracker_snapshot(id,payload,source_name,imported_at)
-                    VALUES(1,%s,%s,NOW()) ON CONFLICT(id) DO UPDATE
-                    SET payload=EXCLUDED.payload,source_name=EXCLUDED.source_name,imported_at=NOW()''',
-                              (json.dumps(records, ensure_ascii=False), '; '.join(upload.name for upload in uploads)))
-                st.success('Lista importada e salva no banco.')
-    snapshot = fetch_data('SELECT payload,source_name,imported_at FROM exam_tracker_snapshot WHERE id=1')
+                request_id = str(UUID(incoming['request']))
+                clean = validate_operational_rows(incoming['records'], set(approved))
+            except (KeyError, TypeError, AttributeError, ValueError):
+                st.error('Importação recusada. A lista anterior foi preservada.')
+            else:
+                execute_query('''WITH accepted AS (
+                    INSERT INTO help_private.tracker_imports(request_id) VALUES(%s)
+                    ON CONFLICT DO NOTHING RETURNING request_id
+                ) INSERT INTO help_private.tracker_operational(id,payload,imported_at)
+                    SELECT 1,%s,NOW() FROM accepted
+                    ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload, imported_at=EXCLUDED.imported_at''',
+                    (request_id, json.dumps(clean, ensure_ascii=False)))
+                st.session_state['tracker_saved_request'] = request_id
+                st.success('Lista operacional salva.')
+    snapshot = fetch_data('SELECT payload,imported_at FROM help_private.tracker_operational WHERE id=1')
     if snapshot.empty:
-        st.info('Importe a exportação de pendentes. O Realizante do arquivo será mantido; a escala e a regra semanal preenchem os exames sem realizante.')
+        st.info('Selecione a exportação completa no leitor local para iniciar a lista operacional.')
         return
     records = json.loads(snapshot.iloc[0]['payload'])
     imported = pd.Timestamp(snapshot.iloc[0]['imported_at']).tz_convert(TZ)
-    st.caption(f"Lista: {snapshot.iloc[0]['source_name']} · importada em {imported:%d/%m/%Y %H:%M}.")
+    st.caption(f'Lista operacional importada em {imported:%d/%m/%Y %H:%M}.')
     st.button('🔄 Atualizar prazos e responsáveis', key='tracker_refresh')
     st.caption('Os prazos são recalculados a cada interação ou atualização. Novos laudos exigem uma nova exportação de pendentes.')
     performed = [parse_performed(r['realizacao']) for r in records if not assigned_performer(r)]
@@ -449,7 +476,7 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
             FROM shift_schedule s LEFT JOIN doctors d ON d.id=s.doctor_id
             WHERE s.shift_date BETWEEN %s AND %s''', (start,end))
         shifts = {(pd.Timestamp(r['shift_date']).date(),r['shift_time']): r['name'] for _,r in data.iterrows()}
-    keys = list(assignment_keys(records))
+    keys = [row['ref'] for row in records]
     saved = fetch_data('SELECT exam_key,destination FROM exam_tracker_assignment WHERE exam_key = ANY(%s)', (keys,))
     adjustments = dict(zip(saved['exam_key'], saved['destination'])) if not saved.empty else {}
     for record, key in zip(records, keys):
@@ -474,7 +501,7 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
     destinations = result['Médico'].map(normalize).str.fullmatch(
         r'tele|tele[ -]?laudos?|telerradiologia|repassad[oa]|repasse'
     )
-    assigned = ~destinations & result['Origem do responsável'].ne('Não identificado')
+    assigned = ~destinations & result['Origem do responsável'].ne('Não identificado') & result['Médico'].ne('Conferir realizante')
     result['Atribuição'] = 'Realizante do arquivo'
     result.loc[~from_file, 'Atribuição'] = 'Sugestão da escala'
     result.loc[result['Origem do responsável'].eq('Não identificado'), 'Atribuição'] = 'Sem responsável'
@@ -484,7 +511,7 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
         indexed = result.set_index('_chave')
         def exam_label(key):
             row = indexed.loc[key]
-            return f"{row['Paciente']} · {row['Exame']} · {row['Realização']} · ID {row['ID']} · linha {row['Linha de origem']} · {row['Médico']}"
+            return f"{row['Referência local']} · {row['Modalidade']} · {row['Realização']} · {row['Médico']}"
         key = st.selectbox('Exame para ajuste', indexed.index.tolist(), format_func=exam_label)
         doctors = {label(str(row['name'])) for _, row in docs.iterrows() if row['ativo']}
         doctors.update(result.loc[assigned, 'Médico'])
@@ -515,7 +542,7 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
     st.download_button('⬇️ Baixar relatório filtrado (CSV)', view.to_csv(index=False).encode('utf-8-sig'),
                        file_name='tracker_exames.csv', mime='text/csv')
     st.download_button('⬇️ Backup da lista e referências de escala (JSON)',
-                       json.dumps({'records':records,'source_name':str(snapshot.iloc[0]['source_name']),
+                       json.dumps({'records':records,
                                    'imported_at':str(imported),
                                    'agenda_do':DO_OWNER, 'agenda_mg':dict(MG_WEEK),
                                    'reporting_rule':'Seg Otávio; ter–qui dia seguinte; sex segunda seguinte; sáb próprio dia',
@@ -538,7 +565,8 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
         late_count = int(group['Situação'].eq('Atrasado').sum())
         st.caption(f'Total na mensagem: {len(group)} · Atrasados: {late_count} · No prazo: {len(group) - late_count}')
         message = build_whatsapp_message(recipient, group, now)
-        text = st.text_area('Mensagem para conferir antes de abrir o WhatsApp', value=message, height=220)
+        text = message
+        st.code(text, language=None, wrap_lines=True)
         st.download_button('Baixar mensagem (TXT)', text, file_name='mensagem_pendencias.txt', mime='text/plain')
         phone = st.text_input('WhatsApp do médico com código do país e DDD', placeholder='55…', key='tracker_whatsapp_phone')
         digits = re.sub(r'\D','',phone)

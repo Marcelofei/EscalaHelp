@@ -65,8 +65,8 @@ class RulesTests(unittest.TestCase):
         for value in ['DX','OT\\CR','CR','OT\\DX']:
             self.assertEqual(t.modality_group(value),'RX')
         self.assertIn('conferir',t.modality_group('CT\\DX'))
-        for value in ['OT\\MR','MR','DO','DO\\OT\\CR','TE','OT','US\\SR','MAPA','XA\\OT',
-                      'MG','MG\\OT','MMG','MAMOGRAFIA','TC','RX']:
+        for value in ['OT\\MR','MR','TE','OT','US\\SR','MAPA','XA\\OT',
+                      'TC','RX']:
             self.assertIsNone(t.modality_group(value))
     def test_priority_only(self):
         raw=pd.DataFrame([{'Prioridade':'','Nome do paciente':'teste','Data do exame':'25/11/2026 10:00','Modalidade':'CT','Descrição do exame':'TC','Convênio':'Oncologia'}]*2)
@@ -84,7 +84,7 @@ class RulesTests(unittest.TestCase):
         ])
         message=t.build_whatsapp_message('Iago',exams,self.moment('13:58'))
         self.assertEqual(message, 'Bom dia Dr(a). Iago,\n\n'
-            'Essas são suas pendências de laudo TC/RX do Hospital HELP — atualização de 25/11/2026 13:58.\n'
+            'Essas são suas pendências de laudo TC/RX/MG/DO do Hospital HELP — atualização de 25/11/2026 13:58.\n'
             'Segue a relação e detalhamento dos exames para liberação:\n\n'
             'PRONTO ATENDIMENTO (Prioridade)\n26/10 - RX - 01\n\n'
             'URGENTE (Prioridade)\nSem pendências.\n\n'
@@ -207,13 +207,13 @@ class RulesTests(unittest.TestCase):
         frame=pd.DataFrame([self.source_record(**{'Modalidade':modality,'Realizante':'  Dra. Nome Original  '})
                             for modality in ['CT\\OT','OT\\DX','CR','DO','DO\\OT\\CR','MG','MR','US','TC','RX']])
         records,excluded=t.prepare_records(frame)
-        self.assertEqual((len(records),excluded),(3,7))
-        self.assertEqual([r['modalidade'] for r in records],['TC','RX','RX'])
+        self.assertEqual((len(records),excluded),(6,4))
+        self.assertEqual([r['modalidade'] for r in records],['TC','RX','RX','DO','DO — conferir','MG'])
         self.assertTrue(all(r['realizante']=='Dra. Nome Original' for r in records))
         out=t.build_tracker(records,{},None,self.moment('13:58'))
         self.assertTrue((out['Médico']=='Dra. Nome Original').all())
         self.assertTrue((out['Origem do responsável']=='Realizante do arquivo').all())
-        self.assertTrue((out['Conferência']=='').all())
+        self.assertEqual(out.loc[out['Conferência']!='', 'Modalidade'].tolist(), ['DO — conferir'])
 
     def test_performer_overrides_all_schedule_rules_even_without_registered_doctor(self):
         shifts={(dt.date(2026,11,25),'Manhã'):'Outro médico'}
@@ -247,8 +247,8 @@ class RulesTests(unittest.TestCase):
     def test_old_snapshot_excluded_modalities_are_not_reported(self):
         records=[dict(self.record(),modalidade=modality) for modality in ['TC','RX','MMG','MR','DO']]
         out=t.build_tracker(records,{},'Otávio',self.moment('13:58'))
-        self.assertEqual(set(out['Modalidade']),{'TC','RX'})
-        self.assertEqual(len(out),2)
+        self.assertEqual(set(out['Modalidade']),{'TC','RX','MG','DO'})
+        self.assertEqual(len(out),4)
 
     def test_different_performers_are_not_silently_merged(self):
         files=[(name,self.csv_file([self.source_record(**{'Realizante':doctor})]))
