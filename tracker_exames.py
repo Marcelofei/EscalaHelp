@@ -375,7 +375,7 @@ def ensure_tables(execute_query):
 
 def validate_operational_rows(rows, doctors):
     keys = {'ref', 'modalidade', 'prioridade', 'realizacao', 'realizante'}
-    modalities = {'TC', 'RX', 'MG', 'DO', 'TC/RX - conferir', 'MG - conferir', 'DO - conferir'}
+    modalities = {'TC', 'RX', 'MG', 'DO', 'TC/RX — conferir', 'MG — conferir', 'DO — conferir'}
     seen = set()
     if not isinstance(rows, list) or not 0 < len(rows) <= 100000:
         raise ValueError('Quantidade inválida')

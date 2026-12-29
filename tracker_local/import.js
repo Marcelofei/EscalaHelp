@@ -60,7 +60,8 @@ async function parseFiles(files){
       const mod=modality(get("modalidade"));if(!mod){skipped++;continue;}
       const rawDate=get("data do exame"), person=get("nome do paciente"), id=get("id"), accession=get("accession nº"), exam=get("descricao do exame");
       const original=get("realizante"), n=norm(original);
-      const doctor=!n?"":known.get(n)||(!n.includes(" ") && first.get(n))||"Conferir realizante";
+      const destination=/^(tele|tele[ -]?laudos?|telerradiologia)$/.test(n)?"Tele":/^(repassad[oa]|repasse)$/.test(n)?"Repasse":null;
+      const doctor=destination || (!n?"":known.get(n)||(!n.includes(" ") && first.get(n))||"Conferir realizante");
       const rawPriority=norm(get("prioridade"));
       const priority=rawPriority==="sem prioridade"?"":config.priorities.includes(rawPriority)?rawPriority:"conferir";
       const identity=JSON.stringify([id,accession,person,exam,mod,rawDate]);
