@@ -1,6 +1,7 @@
 """Tracker de TC/RX/MG/DO integrado ao banco e à escala do Hospital HELP."""
 from collections import Counter
 import datetime as dt
+import hashlib
 import io
 import json
 import re
@@ -220,6 +221,22 @@ def duration(seconds):
     return f'{minutes}min' if minutes else 'menos de 1 min'
 
 
+def assignment_keys(records):
+    counts = Counter()
+    for record in records:
+        identity = [record.get(field, '') for field in
+                    ('id', 'acesso', 'realizacao', 'paciente', 'exame', 'modalidade')]
+        digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+        counts[digest] += 1
+        yield f'{digest}-{counts[digest]}'
+
+
+def doctor_label(name):
+    if normalize(name) in ('mariana', 'mariana lellis de macedo'):
+        return 'Mariana Lellis de Macedo'
+    return name
+
+
 def build_tracker(records, shifts, monday_doctor=None, now=None):
     now = now or dt.datetime.now(TZ)
     rows = []
@@ -232,8 +249,11 @@ def build_tracker(records, shifts, monday_doctor=None, now=None):
         rule = RULES.get(normalize(record['prioridade']))
         performed = parse_performed(record['realizacao'])
         issues = []
-        owner = assigned_performer(record)
+        adjustment = record.get('_ajuste')
+        owner = adjustment or assigned_performer(record)
         owner_source = 'Realizante do arquivo' if owner else 'Escala'
+        if adjustment:
+            owner_source = 'Ajuste no Tracker'
         slot_label, deadline, remaining = '', None, None
         if not rule:
             issues.append('Prioridade não reconhecida')
@@ -276,7 +296,7 @@ def build_tracker(records, shifts, monday_doctor=None, now=None):
             'Atrasado há ' + duration(remaining) if remaining < 0 else
             'Vence agora' if remaining == 0 else 'Faltam ' + duration(remaining))
         rows.append({
-            'Médico': owner or 'Sem responsável', 'Paciente': record['paciente'],
+            '_chave': record.get('_chave', ''), 'Médico': doctor_label(owner) if owner else 'Sem responsável', 'Paciente': record['paciente'],
             'Exame': record['exame'], 'Modalidade': modality,
             'Origem do responsável': owner_source if owner else 'Não identificado',
             'Prioridade': record['prioridade'] or 'Sem prioridade',
@@ -338,6 +358,9 @@ def ensure_tables(execute_query):
 def render_tracker(fetch_data, execute_query, fetch_doctors):
     # A navegação em app.py valida o perfil da conta antes de chamar este módulo.
     ensure_tables(execute_query)
+    execute_query('''CREATE TABLE IF NOT EXISTS exam_tracker_assignment (
+        exam_key TEXT PRIMARY KEY, destination TEXT NOT NULL
+    )''')
     st.header('⏱️ Tracker de exames · TC, RX, MG e DO')
     st.caption('Modalidades aceitas: CR, DX, CT, MG e DO. Realizante do arquivo tem prioridade; a escala preenche somente os exames sem realizante.')
     st.caption('Prazos desde a realização · horário de Fortaleza · classificação pela coluna Prioridade.')
@@ -411,6 +434,12 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
             FROM shift_schedule s LEFT JOIN doctors d ON d.id=s.doctor_id
             WHERE s.shift_date BETWEEN %s AND %s''', (start,end))
         shifts = {(pd.Timestamp(r['shift_date']).date(),r['shift_time']): r['name'] for _,r in data.iterrows()}
+    keys = list(assignment_keys(records))
+    saved = fetch_data('SELECT exam_key,destination FROM exam_tracker_assignment WHERE exam_key = ANY(%s)', (keys,))
+    adjustments = dict(zip(saved['exam_key'], saved['destination'])) if not saved.empty else {}
+    for record, key in zip(records, keys):
+        record['_chave'] = key
+        record['_ajuste'] = adjustments.get(key)
     now = dt.datetime.now(TZ)
     result = build_tracker(records, shifts, monday_doctor, now)
     if result.empty:
@@ -426,23 +455,43 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
     destinations = result['Médico'].map(normalize).str.fullmatch(
         r'tele|tele[ -]?laudos?|telerradiologia|repassad[oa]|repasse'
     )
-    confirmed = from_file & ~destinations
+    assigned = ~destinations & result['Origem do responsável'].ne('Não identificado')
     result['Atribuição'] = 'Realizante do arquivo'
-    result.loc[destinations, 'Atribuição'] = 'Tele / repasse'
     result.loc[~from_file, 'Atribuição'] = 'Sugestão da escala'
     result.loc[result['Origem do responsável'].eq('Não identificado'), 'Atribuição'] = 'Sem responsável'
+    result.loc[result['Origem do responsável'].eq('Ajuste no Tracker'), 'Atribuição'] = 'Ajuste no Tracker'
+    result.loc[destinations, 'Atribuição'] = 'Tele / repasse'
+    with st.expander('Ajustar responsável por exame'):
+        indexed = result.set_index('_chave')
+        def exam_label(key):
+            row = indexed.loc[key]
+            return f"{row['Paciente']} · {row['Exame']} · {row['Realização']} · ID {row['ID']} · linha {row['Linha de origem']} · {row['Médico']}"
+        key = st.selectbox('Exame para ajuste', indexed.index.tolist(), format_func=exam_label)
+        doctors = {doctor_label(str(row['name'])) for _, row in docs.iterrows() if row['ativo']}
+        doctors.update(result.loc[assigned, 'Médico'])
+        options = list(dict.fromkeys(['Usar atribuição automática', 'Tele', 'Repasse'] + sorted(doctors)))
+        current = adjustments.get(key)
+        if current and current not in options:
+            options.append(current)
+        dest = st.selectbox('Responsável ou destino', options, index=options.index(current) if current else 0,
+                            key=f'tracker_dest_{key}')
+        if st.button('Salvar ajuste'):
+            if dest == options[0]:
+                execute_query('DELETE FROM exam_tracker_assignment WHERE exam_key=%s', (key,))
+            else:
+                execute_query('''INSERT INTO exam_tracker_assignment(exam_key,destination) VALUES (%s,%s)
+                    ON CONFLICT(exam_key) DO UPDATE SET destination=EXCLUDED.destination''', (key,dest))
+            st.rerun()
     scope = st.selectbox('Origem da atribuição', [
-        'Todos os exames', 'Realizante do arquivo', 'Sugestão da escala', 'Tele / repasse', 'Sem responsável'
+        'Todos os exames', 'Realizante do arquivo', 'Sugestão da escala', 'Ajuste no Tracker', 'Tele / repasse', 'Sem responsável'
     ])
     scoped = result if scope == 'Todos os exames' else result[result['Atribuição'] == scope]
-    # No filtro geral, os nomes do PACS identificam os destinatários.
-    # As sugestões podem ser consultadas separadamente, inclusive para MG e DO.
-    doctors_in_scope = scoped[confirmed.reindex(scoped.index)] if scope == 'Todos os exames' else scoped
+    doctors_in_scope = scoped[assigned.reindex(scoped.index)]
     choices = sorted(doctors_in_scope['Médico'].unique())
     chosen = st.selectbox('Filtrar por médico', ['Todos']+choices, key='tracker_doctor_filter')
     view = scoped if chosen=='Todos' else doctors_in_scope[doctors_in_scope['Médico']==chosen]
     status = st.multiselect('Situação', ['Atrasado','No prazo','Conferir'], default=['Atrasado','No prazo','Conferir'])
-    view = view[view['Situação'].isin(status)].drop(columns='_segundos')
+    view = view[view['Situação'].isin(status)].drop(columns=['_segundos', '_chave'])
     st.dataframe(view, hide_index=True, use_container_width=True)
     st.download_button('⬇️ Baixar relatório filtrado (CSV)', view.to_csv(index=False).encode('utf-8-sig'),
                        file_name='tracker_exames.csv', mime='text/csv')
@@ -457,10 +506,10 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
                                   ensure_ascii=False, default=str, indent=2),
                        file_name='backup_tracker_exames.json', mime='application/json')
     with st.expander('📲 Preparar cobrança no WhatsApp'):
-        st.caption('A cobrança inclui exames com realizante informado no arquivo. Confira os exames sem realizante em Sugestão da escala antes de cobrar um médico.')
-        eligible = result[confirmed & result['Situação'].ne('Conferir')]
+        st.caption('A mensagem reúne as pendências atribuídas pelo arquivo, pela escala ou por ajuste no Tracker. Tele e repasse ficam fora da cobrança individual.')
+        eligible = result[assigned & result['Situação'].ne('Conferir')]
         if eligible.empty:
-            st.info('Nenhum exame com realizante informado disponível para cobrança.')
+            st.info('Nenhum exame atribuído disponível para cobrança.')
             return
         recipient = st.selectbox('Médico destinatário', sorted(eligible['Médico'].unique()), key='tracker_whatsapp_doctor')
         only_late = st.checkbox('Incluir somente atrasados', value=False)
