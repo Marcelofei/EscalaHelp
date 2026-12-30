@@ -3,10 +3,14 @@ const el = id => document.getElementById(id);
 const send = (type, fields = {}) => parent.postMessage({isStreamlitMessage:true,type:"streamlit:"+type,...fields},location.origin);
 const resize = () => send("setFrameHeight",{height:document.documentElement.scrollHeight});
 const norm = v => String(v ?? "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
-let config, localRows=[], safeRows=[], generation=0;
+let pendingRequest, config, localRows=[], safeRows=[], generation=0;
 addEventListener("message", e => {
   if(e.origin!==location.origin || e.source!==parent || e.data.type!=="streamlit:render") return;
   config=e.data.args; el("files").disabled=false;
+  if(pendingRequest && config.rejected===pendingRequest){
+    pendingRequest=null;
+    el("send").disabled=!safeRows.length;
+  }
   resize();
 });
 send("componentReady",{apiVersion:1});
@@ -128,6 +132,7 @@ el("files").onchange=async()=>{
 el("send").onclick=()=>{
   if(!safeRows.length)return;
   el("send").disabled=true;
-  send("setComponentValue",{dataType:"json",value:{request:crypto.randomUUID(),records:safeRows}});
+  pendingRequest=crypto.randomUUID();
+  send("setComponentValue",{dataType:"json",value:{request:pendingRequest,records:safeRows}});
 };
 
