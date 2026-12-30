@@ -373,24 +373,30 @@ def ensure_tables(execute_query):
         request_id UUID PRIMARY KEY)''')
 
 
+class TrackerValidationError(ValueError):
+    pass
+
+
 def validate_operational_rows(rows, doctors):
     keys = {'ref', 'modalidade', 'prioridade', 'realizacao', 'realizante'}
     modalities = {'TC', 'RX', 'MG', 'DO', 'TC/RX — conferir', 'MG — conferir', 'DO — conferir'}
     seen = set()
     if not isinstance(rows, list) or not 0 < len(rows) <= 100000:
-        raise ValueError('Quantidade inválida')
-    for row in rows:
+        raise TrackerValidationError('Quantidade inválida')
+    for index, row in enumerate(rows, 1):
         if not isinstance(row, dict) or set(row) != keys or not all(isinstance(v, str) for v in row.values()):
-            raise ValueError('Campos inválidos')
+            raise TrackerValidationError(f'Campos inválidos no exame {index}')
         ref = row['ref']
         if not re.fullmatch('[0-9a-f]{32}', ref) or ref in seen:
-            raise ValueError('Referência inválida')
+            raise TrackerValidationError(f'Referência inválida no exame {index}')
         seen.add(ref)
         if row['modalidade'] not in modalities or row['prioridade'] not in {*RULES, 'conferir'} or row['realizante'] not in doctors:
-            raise ValueError('Classificação inválida')
+            raise TrackerValidationError(f'Classificação inválida no exame {index}')
         date = row['realizacao']
-        if date and (not re.fullmatch(r'(?:\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}(?::\d{2})?', date) or not parse_performed(date)):
-            raise ValueError('Data inválida')
+        if date and (not re.fullmatch(r'(?:\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}(?::\d{2})?', date)):
+            raise TrackerValidationError(f'Data inválida no exame {index}')
+        if date and not parse_performed(date):
+            row['realizacao'] = ''  # Manter o exame para conferência de data.
     return rows
 
 
@@ -438,14 +444,21 @@ def render_tracker(fetch_data, execute_query, fetch_doctors):
             st.caption(f'Responsável fixo de segunda: {monday_doctor}.')
     with st.expander('📥 Importar lista de exames pendentes', expanded=True):
         approved = sorted(set(docs['name'].dropna().astype(str)) | set(doctor_labels([]).values())
+                          | {name for _, name in MG_WEEK if name} | {DO_OWNER}
                           | {'Tele', 'Repasse', 'Conferir realizante', ''})
-        incoming = private_import(doctors=approved, priorities=list(RULES), key='local_tracker_v1', default=None)
-        if incoming and incoming.get('request') != st.session_state.get('tracker_saved_request'):
+        incoming = private_import(doctors=approved, priorities=list(RULES),
+                                  rejected=st.session_state.get('tracker_rejected', ''), key='local_tracker_v1', default=None)
+        if incoming and incoming.get('request') == st.session_state.get('tracker_rejected'):
+            st.error(st.session_state['tracker_error'])
+        elif incoming and incoming.get('request') != st.session_state.get('tracker_saved_request'):
             try:
                 request_id = str(UUID(incoming['request']))
                 clean = validate_operational_rows(incoming['records'], set(approved))
-            except (KeyError, TypeError, AttributeError, ValueError):
-                st.error('Importação recusada. A lista anterior foi preservada.')
+            except (KeyError, TypeError, AttributeError, ValueError) as error:
+                reason = str(error) if isinstance(error, TrackerValidationError) else 'Formato da confirmação inválido'
+                st.session_state['tracker_error'] = f'{reason}. A lista anterior foi preservada.'
+                st.session_state['tracker_rejected'] = incoming.get('request', '')
+                st.rerun()
             else:
                 execute_query('''WITH accepted AS (
                     INSERT INTO help_private.tracker_imports(request_id) VALUES(%s)
